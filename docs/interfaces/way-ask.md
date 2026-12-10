@@ -13,6 +13,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 make -C services -f broker/Makefile             # local/build/way-ask/product/bin
 make -C services -f broker/Makefile SAN=1       # sanitized product: product-san/bin
 make -C services -f broker/Makefile TEST_MOCK=1 # test double: plain/bin
+sh tests/way-ask/run.sh local-facts            # OS and kernel answers, includes private Linux namespaces
 sh tests/way-ask/run.sh                        # plain and ASan/UBSan scenarios
 sh tests/way-ask/instance.sh                   # guest-only installation and smoke test
 sh tests/way-ask/regressions.sh                # existing LSM, audit, consent guest suites
@@ -55,20 +56,27 @@ With AI enabled, enter `What OS and kernel am I running?` in Ask Way or run
 `ai 'What OS and kernel am I running?'` in a terminal. Both show the installed
 OS display name and the running kernel release, each labelled `[AI LOCAL FACT]`.
 The broker reads `PRETTY_NAME` from `/etc/os-release` (or `/usr/lib/os-release`
-if the first path is missing) and the release field from `uname(2)`. An OS-only
-question uses `NAME`; a kernel-only question reads only the running release.
-Neither an account nor a network connection is needed. If the requested local
-information is unavailable, the question returns a labelled error locally. The OS reader
-accepts up to 16 KiB of metadata and up to 255 printable ASCII bytes for the display field.
+if the first path is missing). If the display name is absent or empty, it uses
+`NAME` followed by `VERSION`, then `VERSION_ID` if needed, or just `NAME`.
+This gives the same OS identity for OS-only and combined questions. A kernel-only
+question reads only the release field from `uname(2)`. Neither an account nor a
+network connection is needed. Missing or malformed local identity returns a
+labelled local error. The OS reader accepts 16 KiB of metadata and 255 bytes per
+UTF-8 display field. Control and direction characters go through the ordinary
+answer renderer. The 79-byte `--brief` view shows only complete fields and gives
+a notice when it omits one. If neither fits, the error suggests retrying without
+`--brief`.
 
-The default route recognizes these complete questions, ignoring ASCII letter case,
-outer spaces and a final question mark:
+The default route recognizes the following complete questions. ASCII case and
+repeated or outer ordinary spaces are ignored. A final period or question marks
+are optional. The usual input checks for tabs, line breaks and controls still apply.
 
-| Requested information | English question |
+| Requested information | English questions |
 | --- | --- |
-| OS | What OS am I running? · What operating system am I running? · What is the OS running? · What is the OS running on this device? |
-| Kernel | What kernel am I running? · What kernel version am I running? · What is the kernel version? |
-| Both | What OS and kernel am I running? · What is the OS and Kernel version of this VM? |
+| OS | What OS am I running? · Which OS am I running? · What operating system am I running? · What's the OS? |
+| OS | What is the OS running? · What is the OS running on this device? · What OS is this VM running? · What OS is running on this machine? |
+| Kernel | What kernel am I running? · What kernel version am I running? · What is the kernel version? · What is my kernel version? · What is the kernel version of this VM? |
+| Both | What OS and kernel am I running? · What OS and kernel version am I running? · What OS and kernel is this VM running? · What OS and kernel is the VM running? · What is the OS and Kernel version of this VM? |
 
 Other prose and explicit `--provider` or `--model` selections follow the existing
 provider route. Turning AI off in setup also turns off these answers.

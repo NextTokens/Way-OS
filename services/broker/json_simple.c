@@ -11,6 +11,7 @@
  */
 
 #include "json_simple.h"
+#include "../compat/way_utf8.h"
 
 static int is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
@@ -40,52 +41,6 @@ static int parse_json_hex4(const char *doc, uint32_t len, uint32_t i,
     }
     *cp_out = cp;
     return 0;
-}
-
-static int utf8_cont(unsigned char c)
-{
-    return c >= 0x80 && c <= 0xBF;
-}
-
-/* Return the exact shortest-form UTF-8 sequence length at i, or -1. */
-static int utf8_sequence_length(const char *doc, uint32_t len, uint32_t i)
-{
-    if (!doc || i >= len) return -1;
-    unsigned char c0 = (unsigned char)doc[i];
-    if (c0 <= 0x7F) return 1;
-    if (c0 >= 0xC2 && c0 <= 0xDF) {
-        if (i + 2 > len || !utf8_cont((unsigned char)doc[i + 1])) return -1;
-        return 2;
-    }
-    if (c0 >= 0xE0 && c0 <= 0xEF) {
-        if (i + 3 > len) return -1;
-        unsigned char c1 = (unsigned char)doc[i + 1];
-        unsigned char c2 = (unsigned char)doc[i + 2];
-        if (!utf8_cont(c2)) return -1;
-        if (c0 == 0xE0) {
-            if (c1 < 0xA0 || c1 > 0xBF) return -1; /* overlong */
-        } else if (c0 == 0xED) {
-            if (c1 < 0x80 || c1 > 0x9F) return -1; /* UTF-16 surrogate */
-        } else if (!utf8_cont(c1)) {
-            return -1;
-        }
-        return 3;
-    }
-    if (c0 >= 0xF0 && c0 <= 0xF4) {
-        if (i + 4 > len) return -1;
-        unsigned char c1 = (unsigned char)doc[i + 1];
-        if (!utf8_cont((unsigned char)doc[i + 2]) ||
-            !utf8_cont((unsigned char)doc[i + 3])) return -1;
-        if (c0 == 0xF0) {
-            if (c1 < 0x90 || c1 > 0xBF) return -1; /* overlong */
-        } else if (c0 == 0xF4) {
-            if (c1 < 0x80 || c1 > 0x8F) return -1; /* above U+10FFFF */
-        } else if (!utf8_cont(c1)) {
-            return -1;
-        }
-        return 4;
-    }
-    return -1;
 }
 
 static int append_utf8_scalar(char *out, uint32_t cap, uint32_t *op,
@@ -322,7 +277,7 @@ static int decode_string(const char *doc, uint32_t len, uint32_t i,
         if ((unsigned char)c < 0x20) return -1;
         if ((unsigned char)c >= 0x80) {
             uint32_t start = i - 1;
-            int seq = utf8_sequence_length(doc, len, start);
+            int seq = way_utf8_sequence_length(doc, len, start);
             if (seq < 0 || op + (uint32_t)seq >= cap) return -1;
             for (int k = 0; k < seq; k++) out[op++] = doc[start + (uint32_t)k];
             i = start + (uint32_t)seq;
@@ -349,7 +304,7 @@ static int validate_json_string(const char *doc, uint32_t len, uint32_t i,
         if (c == '"') { *end_out = i; return 0; }
         if (c < 0x20) return -1;
         if (c >= 0x80) {
-            int seq = utf8_sequence_length(doc, len, i - 1);
+            int seq = way_utf8_sequence_length(doc, len, i - 1);
             if (seq < 0) return -1;
             i += (uint32_t)seq - 1;
             continue;

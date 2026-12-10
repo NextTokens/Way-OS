@@ -41,7 +41,8 @@ checks = 0
 
 def check(ok, name):
     global checks
-    assert ok, name
+    if not ok:
+        raise AssertionError(name)
     checks += 1
     print('  PASS', name, flush=True)
 
@@ -211,18 +212,36 @@ def broker(*extra):
                                   '--ca-file', str(WORK / 'ca.pem'), *extra])
 
 
-def check_local_facts():
-    release = platform.freedesktop_os_release()
+def check_local_facts(os_display=None):
+    if os_display is None:
+        release = platform.freedesktop_os_release()
+        path = Path('/etc/os-release')
+        if not path.exists():
+            path = Path('/usr/lib/os-release')
+        # Python fills in a generic PRETTY_NAME when the key is absent.
+        pretty_present = any(line.startswith('PRETTY_NAME=') for line in path.read_text().splitlines())
+        version = release.get('VERSION') or release.get('VERSION_ID')
+        os_display = (release['PRETTY_NAME'] if pretty_present else '') or ' '.join(
+            filter(None, [release['NAME'], version]))
     os_line = '[AI LOCAL FACT] Operating system: '
     kernel = '[AI LOCAL FACT] Running kernel: ' + platform.release()
-    both = [os_line + release['PRETTY_NAME'], kernel]
+    both = [os_line + os_display, kernel]
     examples = (
         (('What', 'OS', 'and', 'kernel', 'am', 'I', 'running?'), both),
         (('--', 'What is the OS and Kernel version of this VM?'), both),
-        (('--', 'What OS am I running'), [os_line + release['NAME']]),
-        (('--', 'What operating system am I running?'), [os_line + release['NAME']]),
-        (('--', 'What is the OS running?'), [os_line + release['NAME']]),
-        (('--', 'What is the OS running on this device?'), [os_line + release['NAME']]),
+        (('--', 'What OS am I running'), [os_line + os_display]),
+        (('--', 'What OS is this VM running?'), [os_line + os_display]),
+        (('--', ' Which   OS  am I  running ?? '), [os_line + os_display]),
+        (('--', "What's the OS?"), [os_line + os_display]),
+        (('--', 'What OS is running on this machine?'), [os_line + os_display]),
+        (('--', 'What OS and kernel is this VM running?'), both),
+        (('--', 'What OS and kernel is the VM running.'), both),
+        (('--', 'What OS and kernel version am I running?'), both),
+        (('--', 'What is my kernel version?'), [kernel]),
+        (('--', 'What is the kernel version of this VM?'), [kernel]),
+        (('--', 'What operating system am I running?'), [os_line + os_display]),
+        (('--', 'What is the OS running?'), [os_line + os_display]),
+        (('--', 'What is the OS running on this device?'), [os_line + os_display]),
         (('--', 'What kernel am I running?'), [kernel]),
         (('--', 'What is the kernel version?'), [kernel]),
         (('--', '  WHAT KERNEL VERSION AM I RUNNING?  '), [kernel]),
@@ -236,7 +255,16 @@ def check_local_facts():
         wrapped = []
         for line in expected:
             value = line.removeprefix(prefix)
-            wrapped.extend(prefix + value[i:i + width] for i in range(0, len(value), width))
+            piece = ''
+            columns = 0
+            for char in value:
+                cells = 1 if char.isascii() else 2
+                if columns + cells > width:
+                    wrapped.append(prefix + piece)
+                    piece, columns = '', 0
+                piece += char
+                columns += cells
+            wrapped.append(prefix + piece)
         check(result.returncode == 0 and labelled == wrapped, 'only requested local fields, labelled')
     prompt = b'What kernel am I running?'
     packet = struct.pack('<HHIQIIII16s48s', 3, 17, 7, 0, 32, 0, 0, len(prompt), b'', b'') + prompt
@@ -257,7 +285,11 @@ def focused_facts():
     start('way-askd', [])
     b = broker()
     check_local_facts()
+    for text in ['What OS\tam I running?', 'What OS am I running?\n']:
+        result = ai('--', text)
+        check(result.returncode == 2 and not requests, 'control whitespace retains global input rejection')
     for args in [('What is the OS running on my server?',), ('What is the OS running? Explain.',),
+                 ('What OS is this VM running? Also recommend a kernel.',),
                  ('--model', 'test-model', 'What OS am I running?'),
                  ('--provider', 'primary', 'What OS am I running?')]:
         check(ai(*args).returncode == 3, 'unmatched or explicit request follows ordinary provider route')
@@ -288,8 +320,8 @@ def fixture_facts():
     # Invoke only in a private mount namespace owned by a mapped ordinary user.
     # Only the test process tree sees the bind mount. The backing file is in WORK.
     mapping = Path('/proc/self/uid_map').read_text().split()
-    assert os.geteuid() == 0 and len(mapping) == 3 and mapping[0] == '0'
-    assert int(mapping[1]) != 0 and mapping[2] == '1'
+    if os.geteuid() != 0 or len(mapping) != 3 or mapping[0] != '0' or int(mapping[1]) == 0 or mapping[2] != '1':
+        raise RuntimeError('this fixture needs an ordinary user mapped to root in a private mount namespace')
     source = WORK / 'synthetic-os-release'
     source.write_text('NAME="Fixture OS"\nPRETTY_NAME="Fixture OS 2"\nEXTRA=omit-me\n')
     subprocess.run(['mount', '--bind', str(source), '/etc/os-release'], check=True)
@@ -299,22 +331,41 @@ def fixture_facts():
     record.write_text('recorded=1\nai=enabled\nagents=disabled\n')
     setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
     b = broker('--setup-file', str(record))
-    check_local_facts()
-    source.write_text('NAME="Fixture OS"\n')
-    result = ai('What OS and kernel am I running?')
-    check(result.returncode == 1 and b'local operating system information unavailable' in result.stdout
-          and not requests, 'missing requested release field is a local error without provider fallback')
+    check_local_facts('Fixture OS 2')
+    for metadata, expected in [
+        ('NAME="Fixture OS"\nVERSION="3 (Example)"\nVERSION_ID=3\n', 'Fixture OS 3 (Example)'),
+        ('PRETTY_NAME=""\nNAME="Fixture OS"\nVERSION_ID=3\n', 'Fixture OS 3'),
+        ('NAME="Fixture OS"\n', 'Fixture OS'),
+        ('NAME=other\nPRETTY_NAME="Système 测试 2"   \r\n', 'Système 测试 2'),
+        ('PRETTY_NAME="Système\u202e2"\n', r'Système\u202e2'),
+    ]:
+        source.write_text(metadata, encoding='utf-8')
+        for prompt in ['What OS is this VM running?', 'What OS and kernel version am I running?']:
+            result = ai(prompt)
+            check(result.returncode == 0 and
+                  ('[AI LOCAL FACT] Operating system: ' + expected) in result.stdout.decode().splitlines()
+                  and not requests, 'consistent OS identity with UTF-8, safe presentation and local fallback')
+    for data in [b'VERSION=3\n', b'NAME="unfinished\n', b'PRETTY_NAME=Bad\xffName\n']:
+        source.write_bytes(data)
+        result = ai('What OS and kernel am I running?')
+        check(result.returncode == 1 and b'local operating system information unavailable' in result.stdout
+              and not requests, 'unavailable or malformed local identity never falls back to a provider')
     result = ai('What kernel am I running?')
     check(result.returncode == 0 and b'[AI LOCAL FACT] Running kernel:' in result.stdout and not requests,
           'kernel-only question is independent of OS release metadata')
     source.write_text('NAME="' + 'X' * 100 + '"\n')
     result = ai('--brief', 'What OS am I running?')
-    check(result.returncode == 0 and b'[AI NOTICE] answer cut short' in result.stdout and
-          b'[AI LOCAL FACT]' in result.stdout and not requests, 'brief local reply retains truncation notice')
-    source.write_text('NAME="unfinished\n')
-    result = ai('What OS am I running?')
-    check(result.returncode == 1 and b'[AI ERROR]' in result.stdout and not requests,
-          'malformed selected release value fails locally')
+    check(result.returncode == 1 and b'retry without --brief' in result.stdout and not requests,
+          'brief response never presents a partial identity as a local fact')
+    result = ai('--brief', 'What OS and kernel am I running?')
+    kernel_line = '[AI LOCAL FACT] Running kernel: ' + platform.release()
+    if len(kernel_line.removeprefix('[AI LOCAL FACT] ').encode()) <= 79:
+        check(result.returncode == 0 and b'[AI NOTICE] answer cut short' in result.stdout and
+              b'Operating system:' not in result.stdout and not requests,
+              'brief retains the complete kernel field when only that requested field fits')
+    else:
+        check(result.returncode == 1 and b'retry without --brief' in result.stdout and not requests,
+              'neither complete requested identity fits in brief view')
     record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
     result = ai('What OS am I running?')
     check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and not requests,
@@ -701,7 +752,7 @@ try:
 
     eb = start('wayllm-broker', ['--config', str(egress_conf),
                                  '--keys', str(egress_keys),
-                                 '--ca-file', str(WORK / 'ca.pem'), *extra])
+                                 '--ca-file', str(WORK / 'ca.pem')])
     ea = start('way-askd', [])
     result = ai('--provider', 'allowed', 'hello')
     check(result.returncode == 0 and allowed_key.stat().st_atime > 1_000_000,

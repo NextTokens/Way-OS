@@ -28,6 +28,17 @@ toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2024 -D warnings --cfg way_
     "$root/image/ai_setup.rs" -o "$work/way-ai-setup-test"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST "$root/image/ai_setup_client.c" \
     -o "$work/way-ai-setup-client-test"
+if [ "$builds" = local-facts ]; then
+    make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
+    toolroot_python --site "$root/tests/way-ask/modes.py" "$out/product/bin" \
+        "$work/way-ai-setup-test" "$work/facts" --local-facts
+    WL="$root" unshare --user --map-root-user --mount --propagation private sh -c '
+        . "$WL/tools/toolroot-select.sh"
+        toolroot_select && toolroot_python --site "$@"
+    ' sh "$root/tests/way-ask/modes.py" "$out/product/bin" \
+        "$work/way-ai-setup-test" "$work/facts-source" --local-facts-fixture
+    exit
+fi
 # The product builds compile as image/build.sh compiles them (they run only in a guest).
 uapi="${WL_KERNEL_SRC:-$root/linux}/include/uapi"
 if [ -f "$uapi/linux/way.h" ]; then

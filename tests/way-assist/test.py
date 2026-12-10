@@ -6,6 +6,8 @@ import os
 import pty
 import select
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -68,6 +70,14 @@ class Fixture:
 
 
 class SessionTests(unittest.TestCase):
+    def test_session_refuses_piped_approvals(self):
+        p = subprocess.run([sys.executable, '-IB', str(SOURCE), 'Inspect this folder'],
+                           input=b'\nsend\nrun\n', capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(p.stdout)
+        if os.geteuid() != 0:
+            self.assertIn(b'foreground terminal', p.stderr)
+
     def test_selected_step_includes_status_and_only_selected_output(self):
         f = Fixture(['step', 'lines', '2'], outcomes=[(1, 'private\nshare this')])
         f.session.execute('Guided', 'test -f result', False)

@@ -128,7 +128,12 @@ def open_journal():
 
 
 def interactive_terminal():
-    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    try:
+        fds = [stream.fileno() for stream in (sys.stdin, sys.stdout, sys.stderr)]
+        return (all(os.isatty(fd) and os.tcgetpgrp(fd) == os.getpgrp() for fd in fds)
+                and len({os.fstat(fd).st_rdev for fd in fds}) == 1)
+    except (OSError, ValueError):
+        return False
 
 
 def manual_shell(cwd):
@@ -587,6 +592,9 @@ def main(args):
     if os.geteuid() == 0 or os.geteuid() != os.getuid():
         print('Start Way Assist from your ordinary account.', file=sys.stderr)
         return 1
+    if not interactive_terminal():
+        print('Open a foreground terminal to review and approve assistant commands.', file=sys.stderr)
+        return 2
     try:
         goal = ' '.join(args) if args else input('What would you like help doing? > ')
         session = Session(goal)

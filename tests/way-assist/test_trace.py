@@ -128,7 +128,7 @@ class TraceTests(unittest.TestCase):
             trace.check(self.case, self.root)
 
     def test_output_must_be_immediate_numbered_command_output(self):
-        self.build()
+        self.build('together')
         self.change(b'  [1] June', b'Other UI prompt\r\n  [1] June')
         with self.assertRaisesRegex(ValueError, 'output was absent'):
             trace.check(self.case, self.root)

@@ -223,6 +223,43 @@ def snapshot():
     return options
 
 
+def alternative_links(directory=Path('/etc/alternatives'), binaries=Path('/usr/bin'), owner=0):
+    """Recreate executable alternatives as links into the existing read-only runtime."""
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return []
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+        return []
+    # Debian also registers /bin targets on merged-/usr installations.
+    binary_dirs = {binaries}
+    if Path('/bin').resolve() == binaries:
+        binary_dirs.add(Path('/bin'))
+    links = []
+    for entry in directory.iterdir():
+        try:
+            info = entry.lstat()
+            if not stat.S_ISLNK(info.st_mode) or info.st_uid != owner:
+                continue
+            target = entry.readlink()
+            seen = set()
+            while target.parent in binary_dirs and target.name not in seen and target.name != '..':
+                seen.add(target.name)
+                command = binaries / target.name
+                info = command.lstat()
+                if info.st_uid != owner:
+                    break
+                if stat.S_ISLNK(info.st_mode):
+                    target = binaries / command.readlink()
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_mode & 0o111 and not info.st_mode & 0o022:
+                    links.extend(['--symlink', '/usr/bin/' + command.name, '/etc/alternatives/' + entry.name])
+                break
+        except FileNotFoundError:
+            continue  # A selection was removed, or its target is not installed.
+    return links
+
+
 def runtime_mounts():
     # Never recursively import an unrelated mount below a distribution runtime
     # directory. Standard ro-bind also removes device access.
@@ -240,6 +277,7 @@ def runtime_mounts():
         if any(line.split()[4].startswith(path.encode('ascii') + b'/') for line in mounts.splitlines()):
             raise Refused('A nested system mount is outside the runtime view.')
         paths.extend(['--ro-bind', path, path, '--symlink', path[1:], '/' + Path(path).name])
+    paths.extend(alternative_links())  # bwrap creates link parents inside its private root.
     return paths
 
 

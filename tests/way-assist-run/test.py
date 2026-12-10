@@ -97,6 +97,40 @@ class Runner(unittest.TestCase):
         self.assertFalse((self.work/'new').exists())
         self.assertEqual(self.isolated('test ! -e /tmp/example && test ! -e /home/user/ephemeral'), '')
 
+    def test_installed_alternative_in_delegated_shell(self):
+        (self.work / 'sample.txt').write_text('apples 3\npears 4\n')
+        self.assertEqual(self.isolated(
+            """test ! -e /etc/passwd && test ! -e /etc/os-release && awk '{total += $2} END {print total}' sample.txt"""
+        ).strip(), '7')
+
+    def test_alternative_links_only_select_trusted_executables_in_the_runtime(self):
+        links = self.runner.__globals__['alternative_links']
+        directory = self.base / 'alternatives'
+        binaries = self.base / 'binaries'
+        directory.mkdir(mode=0o755)
+        binaries.mkdir(mode=0o755)
+        tool = binaries / 'tool'
+        tool.write_text('fixture')
+        tool.chmod(0o755)
+        (binaries / 'chain').symlink_to('tool')
+        (directory / 'selection').symlink_to(binaries / 'chain')
+        (directory / 'document').symlink_to(self.setup)
+        (directory / 'missing').symlink_to(binaries / 'missing')
+        (binaries / 'manual').write_text('text')
+        (directory / 'manual').symlink_to(binaries / 'manual')
+        (binaries / 'outside').symlink_to(self.setup)
+        (directory / 'outside').symlink_to(binaries / 'outside')
+        (binaries / 'cycle').symlink_to('cycle')
+        (directory / 'cycle').symlink_to(binaries / 'cycle')
+        self.assertEqual(links(directory, binaries, os.getuid()), [
+            '--symlink', '/usr/bin/tool', '/etc/alternatives/selection'])
+        self.assertEqual(links(directory, binaries, 0), [])
+        tool.chmod(0o777)
+        self.assertEqual(links(directory, binaries, os.getuid()), [])
+        tool.chmod(0o755)
+        directory.chmod(0o777)
+        self.assertEqual(links(directory, binaries, os.getuid()), [])
+
     def test_runtime_entry_refused_before_shell_execution(self):
         with socket.socket(socket.AF_UNIX) as fixture:
             fixture.bind('fixture.sock')

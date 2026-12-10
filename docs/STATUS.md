@@ -116,12 +116,31 @@ the user chose one error line to share and the provider proposed a new plan.
 The trace check matched its three commands against the displayed approvals,
 execution receipts and expected file contents. The group run needed that recovery.
 An individual-review run used a model-proposed Python command directly. Three
-successful installed command traces passed the portable checker. The unsuccessful
+successful installed command traces passed the checker available for that build.
+That version matched saved proposals, displayed commands, receipts and final file maps.
+On rechecking all three with the updated checker, each reports **PARTIAL**.
+They lack the newer directional approval and scope evidence. The unsuccessful
 first plan remains in the record. [Acceptance evidence format](../tests/way-assist/check_trace.py)
+
+**Execution scope and evidence.** A later engineering image (SHA-256
+`9cbc9abf7ed072d633509237c041eea5785dd4f1ed9eb01efbe2f5053400da7b`)
+labels ordinary-account access and isolated read-only inspection before approval.
+In installed tests, a retry after declining or after a failed inspection kept
+the selected scope. Isolated inspection and both ordinary review modes each
+produced a **COMPLETE (live)** trace. The checker matched the captured provider
+response, command display, approval input, runner scope, independently collected
+file inventories and the expected observation. Its live label also requires a
+matching provider record. It relies on the operator who collected those records.
+
+The installed verifier also kept a tester-supplied expected line out of the
+provider request. The first model-proposed measurement did not produce that
+exact line. A different measurement matched it, and a deliberately different
+expectation produced a mismatch. Those verdicts describe one comparison each.
 
 The runner rechecks the owner's AI and automation choices before each
 approved shell command.
-Recovery receipts record command hashes and exit status. After a crash, an
+Version 2 recovery receipts record command hashes, times, execution scope and
+exit status. Version 1 receipts remain readable without an execution scope. After a crash, an
 unfinished step can already have changed a file. You can ask for a fresh
 verification and inspect the result before deciding whether to retry.
 [How to use the terminal](preview-guide.md#work-on-a-task-in-terminal) · [Privacy](PRIVACY.md#interactive-terminal-sessions)

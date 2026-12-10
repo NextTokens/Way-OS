@@ -44,7 +44,7 @@ class Fixture:
         self.transcript, self.sent, self.ran = [], [], []
         self.journal = Journal()
         self.session = Session('Understand the local notes', self.ask, self.transcript.append,
-                               self.plan_call, self.run, opener or (lambda: self.journal))
+                               self.plan_call, self.run, opener or (lambda: self.journal), local_answer=lambda _: None)
 
     def ask(self, prompt):
         self.transcript.append(prompt)
@@ -53,7 +53,6 @@ class Fixture:
         return self.responses.pop(0)
 
     def plan_call(self, data):
-        assert data.decode() in self.transcript
         self.sent.append(data)
         return json.dumps(self.plan).encode() if isinstance(self.plan, dict) else self.plan
 
@@ -104,28 +103,28 @@ class SessionTests(unittest.TestCase):
 
     def test_display_prose_can_use_the_broker_reply_budget(self):
         prose = 'Description of the observation. ' * 12
-        f = Fixture(['', 'send', 'decline'], {
+        f = Fixture(['send', 'decline'], {
             'summary': prose, 'commands': [{'command': 'pwd', 'why': prose}]})
         f.session.plan('guided')
         self.assertFalse(f.ran)
-        f = Fixture(['', 'send', ''], {'question': prose})
+        f = Fixture(['send', ''], {'question': prose})
         f.session.plan('guided')
         self.assertFalse(f.ran)
-        f = Fixture(['', 'send', ''], {'check': 'pwd', 'expect': '/work', 'why': prose})
+        f = Fixture(['send', ''], {'check': 'pwd', 'expect': '/work', 'why': prose})
         f.session.proposed_check()
         self.assertFalse(f.ran)
-        f = Fixture(['', 'send'], {'question': 'x' * 1024})
+        f = Fixture(['send'], {'question': 'x' * 1024})
         with self.assertRaisesRegex(Problem, 'broker response limit'):
             f.session.plan('guided')
 
     def test_send_decline_keeps_everything_local(self):
-        f = Fixture(['private sample', 'no'])
+        f = Fixture(['evidence', 'private sample', 'no'])
         f.session.plan('guided')
         self.assertEqual((f.sent, f.ran, f.journal.events), ([], [], []))
-        self.assertIn('Exact provider submission', f.text)
+        self.assertIn('Excerpt: private sample', f.text)
 
     def test_exact_preview_only_selected_evidence(self):
-        f = Fixture(['lines', '2-3', 'send', 'decline'])
+        f = Fixture(['evidence', 'lines', '2-3', 'details', 'send', 'decline'])
         f.session.observe('private first row\nselected row\nsecond selected row\nprivate last row')
         f.session.plan('guided')
         self.assertEqual(f.ran, [])
@@ -140,7 +139,7 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn(b'private first row', payload)
 
     def test_oversize_preview_never_sent(self):
-        f = Fixture(['界' * 145, 'send'])
+        f = Fixture(['evidence', '界' * 145, 'send'])
         f.session.goal = '界' * 150
         f.session.subgoal = '界' * 130
         with self.assertRaisesRegex(Problem, '3072'):
@@ -148,11 +147,11 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(f.sent)
 
     def test_clarification_is_a_separate_preview(self):
-        f = Fixture(['', 'send', 'Only notes.txt'], {'question':'Which local file?'})
+        f = Fixture(['send', 'Only notes.txt'], {'question':'Which local file?'})
         f.session.plan('guided')
         self.assertFalse(f.ran)
         self.assertNotIn(b'Only notes.txt', f.sent[0])
-        f.responses += ['', 'send', 'decline']
+        f.responses += ['send', 'decline']
         f.plan = ONE
         f.session.plan('guided')
         self.assertEqual(json.loads(f.sent[1])['clarification']['answer'], 'Only notes.txt')
@@ -168,26 +167,26 @@ class SessionTests(unittest.TestCase):
         ]
         for raw in raws:
             with self.subTest(raw=raw):
-                f = Fixture(['', 'send'], raw)
+                f = Fixture(['send'], raw)
                 with self.assertRaises(Problem):
                     f.session.plan('guided')
                 self.assertFalse(f.ran)
 
     def test_guided_edit_needs_separate_run(self):
-        f = Fixture(['', 'send', 'edit', 'wc -w notes.txt', 'run'])
+        f = Fixture(['send', 'edit', 'wc -w notes.txt', 'run'])
         f.session.plan('guided')
         self.assertEqual(f.ran, [('wc -w notes.txt', False, 30)])
         self.assertIn('Edited by you', f.text)
-        self.assertIn('goal not independently verified', f.text)
+        self.assertIn('goal not independently verified', f.session.last_action)
         self.assertEqual(f.journal.events, [('begin','wc -w notes.txt'),('end',1,0)])
 
     def test_guided_decline_after_edit(self):
-        f = Fixture(['', 'send', 'edit', 'wc -w notes.txt', 'decline'])
+        f = Fixture(['send', 'edit', 'wc -w notes.txt', 'decline'])
         f.session.plan('guided')
         self.assertFalse(f.ran)
 
     def test_manual_takeover_discards_the_pending_step(self):
-        f = Fixture(['', 'send', 'run', 'manual', 'outside', 'Counted five independently'], TWO)
+        f = Fixture(['send', 'run', 'manual', 'outside', 'Counted five independently'], TWO)
         f.session.plan('guided')
         self.assertEqual(f.ran, [('pwd', False, 30)])
         self.assertEqual(f.session.output, ['Counted five independently'])
@@ -195,11 +194,11 @@ class SessionTests(unittest.TestCase):
         self.assertIn('outside actions were not observed', f.text)
 
     def test_new_subgoal_is_not_another_submission(self):
-        f = Fixture(['', 'send', 'subgoal', 'Count blank lines'], TWO)
+        f = Fixture(['send', 'subgoal', 'Count blank lines'], TWO)
         f.session.plan('guided')
         self.assertEqual(len(f.sent), 1)
         self.assertFalse(f.ran)
-        f.responses += ['', 'send', 'run group 2']
+        f.responses += ['send', 'run group 2']
         f.session.plan('delegated')
         self.assertEqual(json.loads(f.sent[-1])['subgoal'], 'Count blank lines')
         self.assertEqual(f.ran, [('pwd', True, 30), ('wc -l notes.txt', True, 30)])
@@ -209,14 +208,14 @@ class SessionTests(unittest.TestCase):
     def test_group_approval_matches_current_group_only(self):
         for wrong in ('run', 'run group 0', 'start group 1', ''):
             with self.subTest(wrong=wrong):
-                f = Fixture(['', 'send', wrong], TWO)
+                f = Fixture(['send', wrong], TWO)
                 f.session.plan('delegated')
                 self.assertFalse(f.ran)
 
     def test_delegated_failure_timeout_and_interrupt_stop_prefix(self):
         for outcome in ((1, 'unavailable'), (124, 'timeout'), (125, 'isolation refused'), KeyboardInterrupt()):
             with self.subTest(outcome=outcome):
-                f = Fixture(['', 'send', 'run group 1'], TWO, [outcome])
+                f = Fixture(['send', 'run group 1'], TWO, [outcome])
                 f.session.plan('delegated')
                 self.assertEqual(f.ran, [('pwd', True, 30)])
                 self.assertEqual(len(f.sent), 1)
@@ -224,7 +223,7 @@ class SessionTests(unittest.TestCase):
                 self.assertNotIn('User assessment', f.text)
 
     def test_ordinary_plan_requires_each_exact_approval_and_final_start(self):
-        f = Fixture(['', 'send', 'approve 1', 'approve 2', 'start group 1'], TWO)
+        f = Fixture(['send', 'approve 1', 'approve 2', 'start group 1'], TWO)
         f.session.plan('ordinary-plan')
         self.assertEqual(f.ran, [('pwd', False, 30), ('wc -l notes.txt', False, 30)])
         self.assertIn('can change your files and use your network access', f.text)
@@ -233,13 +232,13 @@ class SessionTests(unittest.TestCase):
     def test_ordinary_decline_or_missing_final_start_runs_nothing(self):
         for choices in (['approve 1','decline',''], ['approve 1','approve 2',''], ['approve 2','']):
             with self.subTest(choices=choices):
-                f = Fixture(['', 'send', *choices], TWO)
+                f = Fixture(['send', *choices], TWO)
                 f.session.plan('ordinary-plan')
                 self.assertFalse(f.ran)
                 self.assertFalse(f.journal.events)
 
     def test_ordinary_edit_invalidates_earlier_approval(self):
-        f = Fixture(['', 'send', 'approve 1', 'edit', 'wc -w notes.txt',
+        f = Fixture(['send', 'approve 1', 'edit', 'wc -w notes.txt',
                      'approve 1','approve 2','start group 1'], TWO)
         f.session.plan('ordinary-plan')
         self.assertIn('All approvals cleared', f.text)
@@ -248,7 +247,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(f.sent), 1)
 
     def test_no_automatic_fallback_or_restart_after_partial_ordinary_plan(self):
-        f = Fixture(['', 'send', 'approve 1','approve 2','start group 1'], TWO,
+        f = Fixture(['send', 'approve 1','approve 2','start group 1'], TWO,
                     [(0,'observation'),(124,'timed out')])
         f.session.plan('ordinary-plan')
         self.assertEqual(len(f.ran), 2)
@@ -287,15 +286,15 @@ class SessionTests(unittest.TestCase):
     def test_receipt_failures_block_start_or_stop_group(self):
         def fail(*_):
             raise OSError('private detail')
-        f = Fixture(['', 'send', 'run group 1'], TWO, opener=fail)
+        f = Fixture(['send', 'run group 1'], TWO, opener=fail)
         f.session.plan('delegated')
         self.assertFalse(f.ran)
         self.assertNotIn('private detail', f.text)
-        g = Fixture(['', 'send', 'run group 1'], TWO)
+        g = Fixture(['send', 'run group 1'], TWO)
         g.journal.begin = fail
         g.session.plan('delegated')
         self.assertFalse(g.ran)
-        h = Fixture(['', 'send', 'run group 1'], TWO)
+        h = Fixture(['send', 'run group 1'], TWO)
         h.journal.end = fail
         h.session.plan('delegated')
         self.assertEqual(h.ran, [('pwd', True, 30)])
@@ -309,7 +308,7 @@ class SessionTests(unittest.TestCase):
                               ((124,'5 notes.txt'), 'inconclusive'),
                               ((0,'5 notes.txt\n' + 'data\n' * 85), 'inconclusive')]:
             with self.subTest(seen=seen[0], verdict=verdict):
-                f = Fixture(['', '', 'send', 'run'], plan, [seen])
+                f = Fixture(['', 'send', 'run'], plan, [seen])
                 f.session.verify()
                 self.assertEqual(json.loads(f.sent[0])['mode'], 'verify')
                 self.assertEqual(f.ran, [('wc -l notes.txt', True, 30)])
@@ -317,7 +316,7 @@ class SessionTests(unittest.TestCase):
                 self.assertIn('only the proposed check', f.session.verdict)
 
     def test_live_verification_requires_its_own_explicit_scope(self):
-        f = Fixture(['', '', 'send', 'run live'], {'check':'pwd', 'expect':'/work','why':'Read cwd.'}, [(0,'/work')])
+        f = Fixture(['', 'send', 'run live'], {'check':'pwd', 'expect':'/work','why':'Read cwd.'}, [(0,'/work')])
         f.session.verify()
         self.assertEqual(f.ran, [('pwd', False, 30)])
         self.assertIn('(ordinary account)', f.session.verdict)
@@ -326,7 +325,7 @@ class SessionTests(unittest.TestCase):
         for obj in [{'check':'pwd','expect':'','why':'Read cwd.'},
                     {'check':'echo done','expect':'done','why':'Say done.'},
                     {'check':'pwd','expect':'/tmp','why':'Read cwd.','done':True}]:
-            f = Fixture(['', '', 'send'], obj)
+            f = Fixture(['', 'send'], obj)
             with self.assertRaises(Problem):
                 f.session.verify()
             self.assertFalse(f.ran)
@@ -395,19 +394,54 @@ class SessionTests(unittest.TestCase):
         self.assertIn('needs a foreground terminal', f.text)
 
     def test_conversation_accepts_plain_english_without_implicit_execution(self):
-        f = Fixture(['','send','decline','Count the blank lines instead','','send','run','done'])
+        f = Fixture(['send','decline','Count the blank lines instead','send','run plan 2','done'])
         f.session.run()
-        self.assertEqual(json.loads(f.sent[1])['subgoal'],'Count the blank lines instead')
+        self.assertEqual(json.loads(f.sent[1])['goal'],'Count the blank lines instead')
+        self.assertEqual(json.loads(f.sent[1])['subgoal'],'')
         self.assertEqual(f.ran,[('wc -l notes.txt',False,30)])
-        self.assertIn('Latest local action:', f.text)
-        self.assertIn('Session summary', f.text)
+        self.assertNotIn('Understand the local notes', f.sent[1].decode())
+        self.assertNotIn('Session summary', f.text)
 
     def test_plain_english_can_change_a_pending_step_after_confirmation(self):
-        f = Fixture(['','send','I only want to inspect the notes','change'])
+        f = Fixture(['send','I only want to inspect the notes','change'])
         f.session.plan('guided')
         self.assertEqual(f.session.subgoal,'I only want to inspect the notes')
         self.assertFalse(f.ran)
         self.assertEqual(len(f.sent), 1)
+
+    def test_together_requires_one_explicit_current_plan_approval(self):
+        for choice in ('', 'run', 'run plan 2', 'run plan 1'):
+            with self.subTest(choice=choice):
+                f = Fixture(['send', choice], TWO)
+                f.session.plan('together')
+                self.assertEqual(len(f.ran), 2 if choice == 'run plan 1' else 0)
+                for step in TWO['commands']:
+                    self.assertIn('$ ' + step['command'], f.text)
+                self.assertNotIn('"instructions":', f.text)
+                self.assertNotIn('Evidence >', f.text)
+
+    def test_together_failure_stops_and_mode_each_remains_user_controlled(self):
+        f = Fixture(['send', 'run plan 1'], TWO, [(1, 'failed')])
+        f.session.plan('together')
+        self.assertEqual(len(f.ran), 1)
+        self.assertIn('Remaining commands were not run', f.text)
+        g = Fixture(['send', 'each', 'run', 'decline'], TWO)
+        saved = []
+        g.session.save_review = saved.append
+        g.session.plan('together')
+        self.assertEqual(saved, ['each'])
+        self.assertEqual(len(g.ran), 1)
+        self.assertEqual(g.session.review, 'each')
+
+    def test_mode_and_local_answer_do_not_contact_provider(self):
+        f = Fixture(['mode', 'each', 'Ask a new local question', ''])
+        saved = []
+        f.session.save_review = saved.append
+        f.session.local_answer = lambda text: 'Locally observed: ' + text
+        f.session.run()
+        self.assertEqual(saved, ['each'])
+        self.assertIn('Locally observed: Ask a new local question', f.text)
+        self.assertFalse(f.sent or f.ran)
 
     def test_bridge_uses_only_fixed_argv_and_preview_bytes(self):
         payload = b'{"goal":"Count notes","evidence":{"excerpt":"selected"}}'
@@ -420,7 +454,7 @@ class SessionTests(unittest.TestCase):
             self.assertNotIn('shell', kwargs)
 
     def test_bridge_failure_never_runs_a_command(self):
-        f = Fixture(['','send'])
+        f = Fixture(['send'])
         def broken(_):
             raise Problem('Bridge unavailable.')
         f.session.planner = broken

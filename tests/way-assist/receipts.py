@@ -38,6 +38,18 @@ class Receipts(unittest.TestCase):
         self.assertNotIn('fixture command', p.read_text())
         self.assertEqual(p.stat().st_mode & 0o777, 0o600)
 
+    def test_private_persistent_review_preference(self):
+        self.assertEqual(state.load_review(), 'together')
+        for mode in ('each', 'together'):
+            state.save_review(mode)
+            self.assertEqual(state.load_review(), mode)
+        path = Path(self.work.name) / 'way-assist/review-mode'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.write_bytes(b'unrecognized')
+        self.assertEqual(state.load_review(), 'each')
+        with self.assertRaises(ValueError):
+            state.save_review('unknown')
+
     def test_independent_sessions_and_corrupt_entries(self):
         a, b = self.journal(), self.journal()
         a.begin('one')

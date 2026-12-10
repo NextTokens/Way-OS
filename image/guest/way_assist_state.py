@@ -26,6 +26,45 @@ def private_directory():
     return fd
 
 
+def load_review():
+    directory = private_directory()
+    try:
+        try:
+            fd = os.open('review-mode', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            return 'together'
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                return 'each'
+            return 'together' if stream.read(10) == b'together\n' else 'each'
+    finally:
+        os.close(directory)
+
+
+def save_review(value):
+    if value not in ('each', 'together'):
+        raise ValueError('Unknown command review mode.')
+    directory = private_directory()
+    tmp = '.review-' + secrets.token_hex(8)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, 'w', encoding='ascii') as stream:
+                stream.write(value + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, 'review-mode', src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(directory)
+
+
 class Journal:
     def __init__(self, fd, identifier):
         self.fd = fd

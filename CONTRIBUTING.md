@@ -75,12 +75,28 @@ If an AI assistant helped with a change, identify it with an `Assisted-by:` line
 everything it produced. You are responsible for the submission. For patches submitted to
 upstream Linux, see `Documentation/process/coding-assistants.rst` in the kernel tree.
 
-## Every change is reviewed independently of its author
+## Reviewing a change
 
-No change is merged on its author's word alone. Someone other than the author (a maintainer,
-or a reviewer the maintainers name) reads the diff against the interface documents and the
-checks below, and the change is merged only after that review passes. A review finding is
-fixed by a new commit, not argued away.
+Run the applicable automated checks, read the diff against the interface contract and record
+the result with the change. Ask another contributor to review anything that needs a second
+judgment. Routine fixes can proceed on the developer's recorded checks.
+
+For free-form AI assistance, test the source of each decision. Give the same request to the
+controller with two different model proposals and check which exact command the user saw,
+approved and ran. Refuse the plan and repeat with an unavailable provider. Observe that no
+command ran in either case. A known request string must never substitute for a model decision.
+The ordinary `sh tests/way-ask/run.sh` exercises the controller and native question route.
+
+For each acceptance assertion record the build and entry point, the actual source of its
+evidence and the observed result. Distinguish live provider output, replayed or synthetic
+responses, real command output and a human's report. For a claimed system fact record which
+model-selected tool ran and compare its output with an independent measurement of that guest.
+An unavailable measurement stays unknown. A passing fixture establishes only the behavior it
+exercised. When an acceptance claim fails its stated requirement, keep its failed verdict and
+record a later correction against the new build. For an installed synthetic file task run
+`python3 -B tests/way-assist/check_trace.py CASE TRACE [TRACE ...]` on the preserved evidence.
+It compares the provider request and reply with the displayed plan, executed steps and
+observed files. Keep raw prompts and terminal transcripts private.
 
 ## The gates a change must pass
 

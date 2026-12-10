@@ -6,9 +6,9 @@ remove the answer route, the agent gate, the consent path or the later local-mod
 ## State and authority
 
 The broker is the authority for answer state. It reads the bounded provider table at startup
-and checks the credential for a keyed provider request. With AI enabled, the default
-route can answer the documented OS and kernel questions locally without a credential.
-Those replies carry `[AI LOCAL FACT]`. The table below covers provider questions.
+and checks the credential for a keyed provider request. Every free-form answer
+requires a provider. The broker never selects a tool from the words of a question.
+
 With no selected provider, or a selected keyed
 provider whose credential is missing or unsafe, it returns `AI_NOT_CONFIGURED` without making
 a network request. A selected provider with a usable credential is **configured**. A failed
@@ -24,7 +24,7 @@ the owner switched AI off and takes precedence over every provider state.
 |---|---|---|---|
 | `ai` question | `[AI ERROR] AI not configured. Set up a provider to ask questions.`; exit 3 | Each answer line is `[AI MODEL/UNVALIDATED]`; exit 0 | `[AI ERROR]` with a fixed transport, TLS or HTTP cause; exit 1 |
 | Ask Bar question | The same labelled explanation, visible in the answer area | The same labelled model rows | The same labelled error; no provider body shown |
-| Exact `ai restart way-w1-harmless` action | Still asks for a consent card, then executes only after one-use approval, if agents are enabled | Same | Same |
+| Explicit `way-restart-demo` action | Still asks for a consent card, then executes only after one-use approval, if agents are enabled | Same | Same |
 | Gate, triggers and runbooks | Model-dependent `llm.chat` has no handler and refuses. Exact verbs, observation tools, recorded triggers and reviewed runbook steps work under their existing rights, quotas and consent rules. No model output creates an action. | Same until an explicitly reviewed model-dependent handler is added | Same; no model fallback or automatic action |
 | First boot | Says AI questions are unavailable until provider setup; agent automation is a separate choice | An already configured machine skips first boot; setup reports readiness | An already configured machine keeps its setup and reports the fixed provider failure when asked |
 

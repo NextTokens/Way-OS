@@ -13,7 +13,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 make -C services -f broker/Makefile             # local/build/way-ask/product/bin
 make -C services -f broker/Makefile SAN=1       # sanitized product: product-san/bin
 make -C services -f broker/Makefile TEST_MOCK=1 # test double: plain/bin
-sh tests/way-ask/run.sh local-facts            # OS and kernel answers, includes private Linux namespaces
+sh tests/way-ask/run.sh provider-routing       # native question routing, refusal and owner opt-out
 sh tests/way-ask/run.sh                        # plain and ASan/UBSan scenarios
 sh tests/way-ask/instance.sh                   # guest-only installation and smoke test
 sh tests/way-ask/regressions.sh                # existing LSM, audit, consent guest suites
@@ -35,8 +35,8 @@ the maintained distribution libraries instead of a second vendored TLS stack.
   and exits before the broker starts or contacts any endpoint.
   Configuration is read
   at startup, so a change takes effect on restart. A bad table prevents startup.
-- `way-askd` owns endpoint `way-ask`. Each question goes to the broker once. It answers supported local
-  questions directly and routes other questions to the configured provider. The route is a separate small process,
+- `way-askd` owns endpoint `way-ask`. Each question goes to the broker once. The broker sends free-form
+  questions to the configured provider or reports why it could not obtain an answer. The route is a separate small process,
   not part of the action gate. It has no verb registry, planner, executor or shell execution.
 - `ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION`
   joins its question arguments with spaces. It works from any shell. Default: 120 output
@@ -50,64 +50,20 @@ may allow other users to ask questions; neither configuration nor credentials be
 that directory. The broker and answer route have separate service users. The route can
 create its socket, while only the broker can traverse the credential directory.
 
-### Local OS and kernel questions
+### Questions, measurements and explicit tools
 
-With AI enabled, enter `What OS and kernel am I running?` in Ask Way or run
-`ai 'What OS and kernel am I running?'` in a terminal. Both show the installed
-OS display name and the running kernel release, each labelled `[AI LOCAL FACT]`.
-The broker reads `PRETTY_NAME` from `/etc/os-release` (or `/usr/lib/os-release`
-if the first path is missing). If the display name is absent or empty, it uses
-`NAME` followed by `VERSION`, then `VERSION_ID` if needed, or just `NAME`.
-This gives the same OS identity for OS-only and combined questions. A kernel-only
-question reads only the release field from `uname(2)`. Neither an account nor a
-network connection is needed. Missing or malformed local identity returns a
-labelled local error. The OS reader accepts 16 KiB of metadata and 255 bytes per
-UTF-8 display field. Control and direction characters go through the ordinary
-answer renderer. The 79-byte `--brief` view shows only complete fields and gives
-a notice when it omits one. If neither fits, the error suggests retrying without
-`--brief`.
+Ask Way **Enter** and `ai QUESTION` display the provider's reply as unvalidated
+text. They have no action executor. A question about OS identity, CPU usage or
+mounted drives goes through that same answer route. Without a configured provider
+the product returns its configuration error. An answer consisting entirely of a
+shell command stays text.
 
-The default route recognizes the following complete questions. ASCII case and
-repeated or outer ordinary spaces are ignored. A final period or question/exclamation marks
-are optional. The usual input checks for tabs, line breaks and controls still apply.
-
-| Requested information | English questions |
-| --- | --- |
-| OS | What OS am I running? · Which OS am I running? · What operating system am I running? · What's the OS? |
-| OS | What is the OS running? · What is the OS running on this device? · What OS is this VM running? · What OS is running on this machine? |
-| Kernel | What kernel am I running? · What kernel version am I running? · What is the kernel version? · What is my kernel version? · What is the kernel version of this VM? |
-| Both | What OS and kernel am I running? · What OS and kernel version am I running? · What OS and kernel is this VM running? · What OS and kernel is the VM running? · What is the OS and Kernel version of this VM? |
-
-Other prose and explicit `--provider` or `--model` selections follow the existing
-provider route. Turning AI off in setup also turns off these answers.
-
-### Read-only commands in the terminal and Ask Way
-
-With AI enabled, run `ai "show CPU usage"` or type the question in Ask Way.
-Each reply shows the exact command under `[AI LOCAL COMMAND]`, followed by
-the result from that execution. These commands run as the interactive user
-in that user's mount namespace. Command output stays in the client and a
-recognized command never falls back to an HTTP provider after an error.
-
-| Request | Fixed command and result |
-| --- | --- |
-| Show CPU usage! · Show current CPU usage · What is my CPU usage? · What's my CPU usage? · How busy is my CPU? | `/usr/bin/vmstat -n -w -y 1 1` samples one second across CPUs. Executing time excludes idle, I/O wait and stolen time. Percentages use the tool's rounded observations. |
-| Show mounted drives · Show me my mounted drives · List mounted drives · Which drives are mounted? · What drives are mounted? | `/usr/bin/lsblk --exclude 7 --list --json --output PATH,MAJ:MIN,MOUNTPOINTS --filter MOUNTPOINTS` reports each visible block device and its mount locations. Loop devices, remote filesystems, swap, virtual filesystems and mount options are outside this view. |
-| Show resource pressure · Why is my computer slow? | `/usr/local/bin/way-pressure` reads system-wide CPU, memory and I/O pressure windows. It identifies unavailable readings and leaves the cause of a slowdown open. |
-| Diagnose way-w1-harmless · Diagnose the sample service | `/usr/local/bin/way-diagnose way-w1-harmless` reads the fixed sample service's status and current-boot journal summary. An unavailable diagnosis is reported as such. |
-
-Mount locations are quoted, including names with spaces. The full view keeps up
-to 32 complete locations and 16 KiB of row text. The brief view keeps one. The
-last line counts omitted locations. Invalid output, unavailable utilities, access
-errors, an expired timeout or an observation over the 512 KiB input limit produce a
-local error. A successful empty block-device inventory gets its own message.
-Output uses safe labelled lines, including wrapped text and escaped control characters.
-
-The ordinary AI choice applies before the client executes anything. The client and
-broker recognize only complete forms, using the same spelling, space and punctuation
-rules as local OS questions. An explicit provider or model selection still asks that
-provider. The kernel, device list and service snapshot are never supplied to it by
-these commands. Run the focused host cases with `sh tests/way-ask/run.sh local-commands`.
+Use `ai --assist` in a foreground terminal to request an observation. The model
+can propose a command and the user reviews it before execution. A fact about a
+particular guest requires the actual output of that command. For example,
+`uname -r` measures its running kernel. Directly invoked tools such as
+`way-pressure` and `way-diagnose way-w1-harmless` also work independently
+of AI. [Terminal controls](../preview-guide.md#work-on-a-task-in-terminal)
 
 ### Start-up ordering
 
@@ -203,7 +159,7 @@ Native little-endian fixed-width fields, x86-64 layout, no pointers:
 
 Request header: 96 bytes. Empty provider/model selects the configured default. Zero tokens
 selects min(256, the **explicitly configured** ceiling); an absent ceiling refuses all
-HTTP provider work. Temperature is 0–256 inclusive. Flag 1 requests the brief view. Flag 2 requests local command authorization for a recognized command with empty provider and model. Other flags are refused. NUL in the prompt and excess lengths are errors. Deadline 0
+HTTP provider work. Temperature is 0–256 inclusive. Flag 1 requests the brief view. All other request flags are refused. NUL in the prompt and excess lengths are errors. Deadline 0
 chooses 27 seconds from admission; later deadlines are capped there. The CLI always
 stamps its request; the route preserves that stamp, so queue time consumes the same budget.
 A request already expired starts no provider work. Transport waits include a one-second
@@ -217,7 +173,7 @@ reply allowance, bounded by the old 30-second call limit.
 | answer | exactly text length, 0–1023 |
 
 Response header: 152 bytes. One entire response is delivered in the same shim call.
-Provenance 1 = deterministic mock; 2 = model/unvalidated; 3 = local OS fact (empty provider and model); 4 = local command acknowledgment (flag 2 only, one byte `1`, empty provider and model, no result data). Flag 1 means the brief view or
+The two answer provenances are 1 for a test-only mock and 2 for an unvalidated model reply. Flag 1 means the brief view or
 mock bound cut the text. Errors have no answer, flags or provenance, and a fixed diagnostic
 chosen by the broker; upstream error bodies are never relayed. There are no response files,
 fetches or later calls that could escape the original deadline.
@@ -290,7 +246,7 @@ keys are never tracked: the host tests generate throwaway fixtures only inside t
 | -21 | AI not configured: no provider or no usable credential; no network request |
 
 `ai` flushes its wait line before calling. Every physical model line, including blank lines
-and wraps, starts `[AI MODEL/UNVALIDATED] `; mock lines start `[AI MOCK] ` and local facts start `[AI LOCAL FACT] `. C0 controls,
+and wraps, starts `[AI MODEL/UNVALIDATED] `. Test-only mock lines start `[AI MOCK] `. C0 controls,
 DEL, C1 controls, invalid UTF-8, and Unicode direction/format controls are shown as escapes.
 Tabs are shown as `\t`. Newlines produce a fresh labelled line. Valid Unicode is preserved,
 counted conservatively as two cells per character. Width comes from `TIOCGWINSZ`, then

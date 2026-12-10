@@ -16,35 +16,18 @@ transport, audit and gate client. No dependency download is needed.
 
 ## Words and the desktop
 
-The complete, case-sensitive grammar is `restart way-w1-harmless`, allowing
-outer ASCII spaces. That is the existing executor's sole reviewed target.
-Exactly one space separates the verb and argument. Names of other services,
-questions mentioning a service, compounds, extra tokens and injected verbs
-remain ordinary questions and can never turn a model answer into an action.
-NUL/control characters, invalid UTF-8, Unicode direction/format controls and
-requests exceeding 3072 bytes fail before dispatch. No prefix is executed.
-Provider/model/token options still apply only to questions.
-Without a configured provider, ordinary questions return the labelled `AI not configured`
-mode and exit 3; they execute nothing. The exact restart grammar, observation tools,
-triggers and reviewed runbook steps retain their existing rights and consent path.
-The unimplemented `llm.chat` row still refuses, without invoking a model.
+Ask Way **Enter** and `ai QUESTION` send a question to the answer broker. A
+provider reply is rendered as text. Neither a question nor its answer opens a
+trusted card. With no configured provider the CLI exits 3. The explicit local
+restart request remains available when agent automation is enabled. Its
+authenticated action interface and the existing runbooks retain their own
+rights, quotas and consent checks.
 
-`ai` routes this exact command before calling the answer service. It `exec`s
-`/usr/lib/way-agentic/way-action` with three separate arguments (`action`,
-`service.restart`, the copied service name), never a shell command. An absolute
-`WAY_ACTION_CLIENT` override selects a direct client in private tests or an
-ISSUE-authorized deployment; setting it grants no rights. On the agentic image
-`ai`'s wrapper sets no override, so this package's client is its only route. Every
-other image's wrapper names the base client instead (`/usr/lib/way-image/way-action`,
-[way-image](way-image.md)), and those images do not carry this package. Neither
-route falls back to the other. The image check's rule R1
-(`image/packages/check.py`, through `image/packages/action_route.py`) refuses an
-image that does not have exactly its own route: on the agentic image, `ai`'s wrapper
-byte for byte without a client name, this package's client with the bytes of the
-commit the image's manifests name, mode 0755 and owner root (0:0), in folders that are
-root's and that neither their group nor others may write, and no base client. The image's
-kind is the builder's word (`--agentic`), which must agree with this package's
-manifest on the disk; it is never taken from the wrapper.
+On this image the packaged client is
+`/usr/lib/way-agentic/way-action action service.restart way-w1-harmless`.
+The standard and Secure Boot images install their corresponding
+`/usr/lib/way-image/way-action`. The image and package checks verify the
+correct variant, its manifest and exact installed entry points.
 
 The installed `way-action` wrapper accepts only that fixed argument vector and
 asks systemd to start `way-agentic-restart.service`. Its polkit rule allows only
@@ -56,7 +39,7 @@ queueing unbounded requests. Failure/denial makes the unit and CLI fail; success
 is reported only after the gate finishes. The transient request unit's failure
 can remain visible in systemd until the next start/reset.
 
-The installed GNOME Ask Bar already calls `ai`, so it uses this same route.
+The explicit restart client starts the consent flow.
 The image's isolated presenter freezes the desktop, shows the entire SYSTEM
 card, requires the typed `restart` noun and the existing arming delay, and
 returns to the desktop after a decision. The bridge cannot grant approval or

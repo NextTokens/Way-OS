@@ -163,51 +163,22 @@ this request client and the read-only audit-check unit, including from the
 seatless serial login, and power off the guest; it grants no direct control of
 the restart target or other systemd units.
 
-`ai restart way-w1-harmless`, the exact request the preview guide documents, uses
-the same request units. `ai` (`services/ask/ai.c`) hands it to an action client
-with three fixed arguments. The image's `ai` wrapper names the base client,
-`/usr/lib/way-image/way-action` (`image/guest/way-action`). That client accepts
-only `action service.restart way-w1-harmless` and refuses anything else with
-status 2 before it calls systemd. It runs as the caller with no rights and sets
-its own `PATH`. It starts `way-image-restart.service` for the image owner, or
-`way-seats-restart@<user>.service` for another account, using
-`systemctl --no-ask-password`, so polkit never offers a password prompt in place
-of the rule. Both request units are `Type=oneshot` with `TimeoutStartSec=130`
-(covering the 120-second kernel ticket and consent-plane deadline plus startup,
-restart, and repoll headroom, matching `way-agentic-restart*.service`), so the
-unit does not withdraw a pending card while the displayed countdown still has
-time remaining. Its exit status is the request unit's: 0 after an approved card, and
-not 0 after a refused or expired card or when agents are disabled. The agentic
-image keeps its own client (see [way-agentic](way-agentic.md)) and does not carry
-this one. The image check's rule R1 (`image/packages/check.py`) and the shipment
-guard judge the whole route through one module, `image/packages/action_route.py`.
-They compare `ai`'s wrapper (`/usr/local/bin/ai`) byte for byte with the image's
-one wrapper, never by a line in it. On a standard or Secure Boot image that
-wrapper names the base client and then runs `ai` through the ordinary launcher; on
-the agentic image it names no client. So a wrapper that names the client and then
-runs anything else, such as `exec /bin/true`, is refused. The base client must
-carry `image/guest/way-action`'s bytes; the agentic image must not carry it, and
-must carry its package's client. The desktop's Ask entry
-(`/usr/lib/way-desktop/ask`) is compared byte for byte too. Each of these files
-must be a regular file with one name and mode 0755, owned by root (user and group
-0:0; an owner the check cannot read is refused). Every folder on the way to these
-files (`/`, `/usr`, `/usr/local`, `/usr/local/bin`, `/usr/lib`, `/usr/lib/way-image`,
-`/usr/lib/way-agentic`, `/usr/lib/way-desktop`, and `/usr/local/sbin`), when it is
-there, must be a real folder, not a link, owned by 0:0, that neither its group nor
-others may write. A folder that is not there is kept from being made by its parent,
-which is judged. No `ai` may stand in
-`/usr/local/sbin`, ahead of the wrapper in `PATH`. Both checks take the image kind
-from the builder's word (`--agentic`, which only `services/agentic/image.sh`
-passes), never from the wrapper being judged, and the word must agree with the
-agentic package's manifest (`/etc/way/agentic-manifest`, on the agentic image
-only). Without a word the route is a finding. So a standard image swapped whole
-to the agentic route is refused. On the agentic image the package's client must
-have the bytes of the commit the image's manifests name, as rule A1 reads them.
-`ai`'s launcher and `ai` itself are held programs (`image/programs.policy`). `tests/way-image/action_route_test.py` tests
-the client, `root.sh`'s wrapper lines and planted bypasses on the host;
-`tests/way-image/shipguard_test.py` and `tests/way-packages/selftest.py` plant
-them in ext4 disks. The image walk sends its approved and refused cards, and the
-refusal with agents disabled, through this command.
+Use `way-restart-demo` to request consent for the sample restart. The explicit
+client on standard and Secure Boot images is `/usr/lib/way-image/way-action`;
+on the agentic image it is `/usr/lib/way-agentic/way-action`. It accepts the
+fixed arguments `action service.restart way-w1-harmless`. The base client
+requests the owner's `way-image-restart.service` or the other account's
+`way-seats-restart@<user>.service`. The existing polkit rules and one-use
+consent check apply. Approval permits one restart. Denial, expiry or disabled
+automation produces a failure and leaves the service unchanged.
+
+Free-form questions from Ask Way and `ai` go to the answer broker. Rule R1 in
+`image/packages/check.py` and the shipment guard share the entry-point checks
+in `image/packages/action_route.py`. They compare the installed question and
+action wrappers with the reviewed source and check the variant-specific
+client, executable mode, ownership, parent directories and package manifest.
+The image walk observes the resulting card decision and service state.
+[Agentic interface](way-agentic.md)
 
 The [isolated prompt](way-prompt.md) runs as uid 61200 on VT 8. Its device DAC,
 PAM configuration, private runtime directory and desktop D-Bus switching policy

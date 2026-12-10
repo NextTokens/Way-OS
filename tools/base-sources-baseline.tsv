@@ -39,6 +39,7 @@ tests/way-apparmor/guard_test.sh	apt-get	9	mention	B10	fixture
 tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	comment
 tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	fixture
 tests/way-ask/guest_modes.py	AF_INET	1	mention	B10	fixture
+tests/way-ask/modes.py	socket.socket()	1	mention	B10	fixture
 tests/way-assist-run/test.py	AF_INET	1	mention	B10	fixture
 tests/way-auditquote/guest-ukis.sh	apt-get	1	guest-pin	B7	Debian-only audit-quote and release-quote UKI step installs ukify, the stub and sbsigntool in a builder guest after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
 tests/way-brand/brand_test.py	apt-get	3	mention	B6	fixture

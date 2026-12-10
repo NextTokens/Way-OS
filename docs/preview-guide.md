@@ -68,51 +68,25 @@ replacement password.
 
 ## Ask, configure, and approve
 
-After login, open Ask Way with **Super+/**. On builds with terminal assistance,
-the hint says “Enter asks · Ctrl+Enter opens Terminal · Esc closes.” The preceding
-version named the sample restart command, and the preview based on `50f625ce`
-said “Answers only.” On all three, entering the exact sample restart command
-and pressing **Enter** requests a trusted consent card. If one appears during
-a question test, select **DENY** and record it. For a task you want to work
-through in a terminal, use the [terminal assistant](#work-on-a-task-in-terminal).
-Type `What can this preview do?` and press **Enter**. **Escape** closes the
-bar. To ask the same question in a terminal, run `ai 'What can this preview do?'`.
-If you enabled AI questions at first boot and have no provider configured,
-both surfaces show `[AI ERROR] AI not configured. Set up a provider to ask questions.`
-The terminal command exits 3 without a provider request. If you disabled AI
-questions at first boot, the terminal reports `AI is off` and exits 1, even
-with a provider configured.
+After login, open Ask Way with **Super+/**. On the corrected build the hint says
+“Enter asks your provider · Ctrl+Enter opens Terminal · Esc closes.” **Enter**
+submits your question through the broker. Its reply is text. **Ctrl+Enter** opens
+the [terminal assistant](#work-on-a-task-in-terminal) for a task. On older images,
+including the `50f625ce` preview, the exact sample restart text can open a
+trusted card from the bar. Select **DENY** if that happens during a question test.
 
-The updated source also answers a narrow OS question locally. With AI enabled,
-enter `What OS and kernel am I running?` in Ask Way, or run
-`ai 'What OS and kernel am I running?'` without provider or model options.
-The `[AI LOCAL FACT]` lines identify the operating system and running kernel.
-Compare them with `cat /etc/os-release` and `uname -r` in the guest. This route
-works offline with no configured provider. The earlier `50f625ce` preview and
-the longer-key-only engineering image use their original question routing.
+Ask `What can this preview do?` in the bar and run `ai 'What can this preview do?'`
+in a terminal. With AI enabled and no configured provider, each reports
+`AI not configured`; the CLI exits 3. With AI disabled the CLI reports that
+choice and exits 1. Asking a model about the machine does not give it access to
+the guest. For a system fact, use terminal assistance to request a measurement
+or inspect it yourself with a named tool such as `uname -r`.
 
-On a build with the read-only OS commands, `ai --help` lists the supported
-examples. Try them in the terminal.
-
-```sh
-ai 'show CPU usage'
-ai 'show mounted drives'
-ai 'show resource pressure'
-ai 'diagnose way-w1-harmless'
-```
-
-Each `[AI LOCAL COMMAND]` response identifies the read-only command it ran. The
-CPU figure covers one second across the guest's CPUs. The drive list shows
-mounted block devices visible in your session. Resource pressure reports the
-guest's CPU, memory and I/O stalls over three time windows. It cannot identify
-which app caused a delay. The diagnosis compares the
-sample service's current manager state with recent records visible to your
-account on this boot. Missing or restricted records can leave the cause
-unknown. Restarting the service requires the separate action and approval below. On a build with optional model
-explanations, run `way-diagnose --explain way-w1-harmless` in the foreground
-terminal to see the exact provider question. Press **Enter** to keep the report
-local. Type `SEND` only to share that question with your configured provider.
-[What is shared](PRIVACY.md)
+For an offline service report run `way-diagnose way-w1-harmless`. For the
+guest's kernel CPU, memory and I/O stall counters run `way-pressure`. These are
+ordinary local commands. The optional `way-diagnose --explain way-w1-harmless`
+shows the exact question it would send to the provider. Press **Enter** to keep
+the report local. [What is shared](PRIVACY.md)
 
 To set up provider answers, open a terminal in the active local desktop
 session of the owner, `wayuser`, and run `way-ai-setup set`. First authenticate
@@ -148,9 +122,8 @@ password into an ordinary desktop imitation. Cards are unavailable until a
 phrase is set. The phrase helps you recognize the screen; it does not itself
 approve a request.
 
-With agent automation enabled, run `ai restart way-w1-harmless` in a desktop
-terminal. This exact command takes the local action route even when AI is
-unconfigured: it does not ask a model to choose an action. Inspect the card on
+With agent automation enabled, run `way-restart-demo` in a desktop terminal.
+This explicit local demonstration requests consent without using a provider. Inspect the card on
 the trusted screen, including your phrase and the requested service. The card
 stays open for its displayed countdown (up to 120 seconds) before expiring. To approve
 this restart, type `restart` in the card, wait for **APPROVE - ARMED**, then
@@ -173,32 +146,27 @@ Terminal** option if available, or use `cd` in an existing terminal. Run
 **Ctrl+Enter** or **Work on this in Terminal** opens a terminal with the entered
 goal. Keep the terminal in the foreground and check the working folder shown.
 
-On builds with the shorter prompts, try `What OS and kernel am I running?`.
-With AI enabled, the assistant shows the local OS and running kernel directly,
-even offline. You can also ask “How busy is my CPU?”, “Which drives are
-mounted?” or “Show resource pressure.” These supported questions use the
-guest's read-only helpers and need no provider setup or command approval.
+For example, ask “Which operating system and kernel are running here?” The
+model may propose a command. Check that it reads the information you asked
+for and that the displayed output supports the answer. Without a configured,
+reachable provider, the assistant has no model proposal to run.
 
-For a task that needs a model, the assistant shows the request and any local
-output attached. Type `send` to ask your configured provider, `details` to
-read the exact prompt, `evidence` to choose what to include, or `cancel` to
-keep it local. Sending a request does not start a command.
+**Send this request? [y/N]** asks whether to send the typed request. Press
+**Enter** or type `n` to keep it local; `y` sends it. Type `details` to inspect
+the actual submission or `evidence` to select specific local output. Type
+`always` to remember permission for typed requests only. Selected evidence
+and clarification still require a separate send decision. Change the choice
+with `sharing` in the session or `ai --assist --sharing ask` in a terminal.
 
-| How you want to work | What to type |
-|---|---|
-| Review the plan together (default) | Read the working folder and all proposed commands (at most three). Type `run plan N` with the displayed plan number to run that exact list as your ordinary account, or `decline` to run none. Commands can change your files and use your network. A failure stops the remaining steps. Earlier changes can persist. |
-| Review each command | Type `each` at the plan. The same commands appear one at a time. Choose `run`, `edit`, `decline` or `manual`. An edit comes back for review. Type `exit` in a manual shell to return. |
-| Run an isolated inspection | Type `delegate` to request a model plan and review the proposed group. Approve the displayed `run group N` to run up to three commands. Each command gets a fresh read-only snapshot, private scratch space and no network. Hidden entries and symlinks are skipped. |
-
-At **Next task**, type `mode` to choose `each` or `together` for your account.
-You can also run `ai --assist --mode each` or `ai --assist --mode together`
-in a terminal. The saved choice sets how future plans are presented. Every
-new plan still needs your approval. Type `help` for more controls, including
-`approve-plan` to approve each step before starting the sequence.
-Enter a new request to continue, or press **Enter** to finish.
-On the earlier engineering image `4a67e789…`, the first
-plan presented commands individually and the provider prompt showed its full
-contents up front.
+The default `together` mode shows the working folder and at most three commands.
+Answer **Run this command?** or **Run these N commands?** with `y` to approve
+that exact plan. Press **Enter** to decline. An ordinary-account command can
+access your files and network. The first failure stops the group; earlier
+changes may already have happened. Type `each` for individual review and
+`edit` to change a step before approving it. The `mode` menu or
+`ai --assist --mode each` saves the review preference. Each new plan still
+needs approval. Use `delegate` for an isolated read-only inspection. Press
+**Ctrl+C** to leave a session.
 
 Isolated inspection refuses your entire home directory and system directories.
 If the desktop opened the session in your home, you can still use ordinary

@@ -47,6 +47,13 @@ Each is an owner instruction.
    and are tightened when a real problem shows the need; review is done in large batches and
    does not block early work.
 
+7. **Free-form AI requests go to the model.** A catalog of words or tasks must never choose
+   a command, tool, answer or action for the user. In terminal assistance the model proposes
+   the tool and arguments. The user sees and approves its exact command before it runs.
+   A system fact needs an observed measurement from the approved tool. Mark a missing
+   measurement as unknown. Explicit tools remain available directly by name. A provider
+   failure or declined approval must leave the proposed command unexecuted.
+
 ## 3. What is carried over, and where it lands
 
 | Work | State in the earlier trees | Where it lands here | Carried as |

@@ -7,13 +7,11 @@ protection from the VM's administrator or host controller.
 
 ## A question to `ai`
 
-An `ai QUESTION` command sends the typed question to the local `way-ask`
-service, then to `wayllm-broker`. With first-boot AI enabled, the updated broker
-answers its supported OS and kernel questions locally on the default route. It
-reads the guest’s OS identification and running kernel release, labels the answer
-`[AI LOCAL FACT]`, and sends no question or credential to a provider. A question
-that needs a provider returns `AI not configured` when a provider or usable
-credential is missing. Disabling AI at first boot disables both answer paths.
+An `ai QUESTION` command or **Enter** in Ask Way sends the question to the
+local answer service and broker for the configured provider. Without a usable
+configuration the broker reports that condition. If the owner disabled AI,
+it refuses the question. Receiving model text gives the provider no access
+to files, logs or measurements inside the guest.
 
 For a provider question after `way-ai-setup set`, the broker constructs one HTTPS JSON chat request
 from the configured template. The chosen endpoint receives the question,
@@ -62,21 +60,14 @@ of guest root or someone who controls the disk.
 
 ## Interactive terminal sessions
 
-On builds with the shorter terminal prompts, supported OS and kernel
-questions return local facts with AI enabled. Asking one does not send
-anything to a provider or start a shell command.
-Supported questions about CPU use, mounted drives and resource pressure run
-the same local read-only helpers as the ordinary `ai` command.
-
-For a model proposal or model-suggested check, `ai --assist` shows the request
-and what you chose to share. No output is attached by default. Choose
-`details` to inspect the exact prompt, including instructions, goal, subgoal,
-mode and any clarification. Choose `evidence` to enter an observation, select
-output lines or include the last command and its recorded outcome. Commands
-and output can contain filenames or private text. Review the result and
-type lowercase `send` to submit it. The broker supplies its usual model
-settings and authorization header. Entering a fresh task clears the previous
-goal, clarification and evidence choices from its request.
+In `ai --assist`, free-form goals go to the configured model for a proposal.
+The default **Send this request? [y/N]** prompt shows what would be shared.
+Choose `details` for the complete submission. Choose `evidence` to attach
+selected output, the last command and its outcome, or an observation. Commands
+and output can contain private text. Press **Enter** to keep the request local.
+Type `always` to remember permission for typed requests only. Attaching local
+evidence or a clarification requires explicit approval for that submission.
+Use the `sharing` menu or `ai --assist --sharing ask` to restore the default.
 
 Command approval is separate from provider sharing. Commands approved for
 your ordinary account can access its files and network. Delegated inspection
@@ -86,7 +77,7 @@ does not capture that shell's input or output.
 
 Your private `way-assist` directory under `$XDG_STATE_HOME` (normally
 `~/.local/state`) holds the saved review choice and recovery receipts.
-The `review-mode` file records only `each` or `together`. A session ID groups each
+The review and sharing preferences record `each` or `together` and `ask` or `requests` respectively. A session ID groups each
 step's start time, command hash and exit status when available. Goal text,
 command text and output stay out of these receipts. Separately, terminal
 scrollback and shell history can retain text. A goal passed on the command
@@ -96,8 +87,8 @@ initial command line. [Terminal controls](preview-guide.md#work-on-a-task-in-ter
 
 ## A consent decision
 
-For the exact local command `ai restart way-w1-harmless`, `ai` selects the
-action route before a model is called. If agents are enabled, the gate raises
+The explicit `way-restart-demo` command asks for the sample service restart
+locally. If agents are enabled, the gate raises
 a request to the consent plane. The trusted card shows the action and the
 user's chosen private phrase. Approve and Deny produce kernel consent events;
 the plane writes `agentd.consent.approve` or `agentd.consent.deny` intent and

@@ -89,6 +89,24 @@ Compare them with `cat /etc/os-release` and `uname -r` in the guest. This route
 works offline with no configured provider. The earlier `50f625ce` preview and
 the longer-key-only engineering image use their original question routing.
 
+On a build with the new read-only OS commands, try these in the terminal:
+
+```sh
+ai 'show CPU usage'
+ai 'show mounted drives'
+ai 'show resource pressure'
+ai 'diagnose way-w1-harmless'
+```
+
+Each `[AI LOCAL COMMAND]` response identifies the read-only command it ran. The
+CPU figure covers one second across the guest's CPUs. The drive list shows
+mounted block devices visible in your session. Resource pressure reports the
+guest's CPU, memory and I/O stalls over three time windows. It cannot identify
+which app caused a delay. The diagnosis compares the
+sample service's current manager state with recent records visible to your
+account on this boot. Missing or restricted records can leave the cause
+unknown. Restarting the service requires the separate action and approval below.
+
 To set up provider answers, open a terminal in the active local desktop
 session of the owner, `wayuser`, and run `way-ai-setup set`. First authenticate
 with your own login password in the polkit dialog. Then enter the HTTPS

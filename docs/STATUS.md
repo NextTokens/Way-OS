@@ -44,6 +44,95 @@ work. [Goal 4](ROADMAP.md#goal-4-ai-that-ships)
 | Is this VM ready? | Report what the guest can observe about its trusted keyboard and TPM. Distinguish AI disabled, missing configuration, offline operation and provider status. Give one next step, and show uncertainty when the guest cannot check a condition. |
 | Am I asking a question, authorizing an action or reading a partial answer? | Label the question and action routes accurately. Keep the approval indicator consistent with the typed confirmation. Tell the reader when a known limit cut the reply and distinguish that from a provider-reported stop or an unknown cause. |
 
+#### From an English question to an OS operation
+
+**Read-only requests come first.** The new source recognizes supported English
+phrases without a provider. “Show CPU usage” measures one second across the guest's
+CPUs. “Show mounted drives” lists visible mounted block devices. “Diagnose the
+sample service” combines the service manager's current state with up to three
+recognized events from the last 16 current-boot journal records visible to the
+caller. Missing evidence leaves the cause unknown. The response shows the fixed
+command and its observations. [Try the commands](preview-guide.md#ask-configure-and-approve)
+
+A broader journal question like “Why was my action blocked?” would need a
+user-visible decision and reason. Mark coverage gaps and treat log text as
+evidence. Keep logs local unless the user chooses specific data to share.
+General model-driven routing still needs tests for ambiguous and unsupported
+requests. The supported first commands use deterministic phrase matching.
+
+The normal host checks exercised the read-only commands through the real client
+and broker, including owner opt-out. Separate helper fixtures exercised missing
+pressure data, denied journal access and service failure results. A replay of
+an archived Debian journal produced eight matching sample-unit records. These
+are source and host checks. Previously built media retain their earlier
+behavior. [Installed guest checks](../tests/way-ask/installed_commands.py)
+
+Next, show a proposed change before requesting authority. For “Mount this USB
+read-only”, clarify which device and destination the user means. Show current
+ownership, mount state, required privilege and the exact intended change. Bind
+consent to that plan. Recheck the device and destination immediately before the
+operation. Stop if the device disconnected, became busy or was mounted elsewhere.
+Check the resulting mount and options before reporting success.
+
+Later, requests such as “Deploy this service in a container” or “Upgrade this
+system” need a plan with named inputs, versions, dependencies, required rights
+and irreversible steps. Execute only the approved steps through registered
+operations. A changed plan needs fresh consent. Never run arbitrary generated
+shell text. On failure, stop dependent work, record each observed outcome and
+recheck uncertain steps before any retry. Offer undo only for changes that can
+still be reversed. Report partial upgrades and steps that need human recovery.
+
+#### Where AI can help inside WayOS and the kernel
+
+**“Why is my computer slow?”** The new read-only pressure helper shows the Linux
+kernel's 10-, 60- and 300-second rolling averages for CPU, memory and I/O stalls.
+It labels unavailable values and shows whether recent pressure rose or fell.
+These system-wide counters cannot identify an app or explain an earlier
+incident. The agentic variant also detects a rising memory-pressure threshold.
+Its runbook audit records steps and results. A future session assistant would
+need bounded, timestamped samples and separately labelled counters from the
+user's workload when readable. Test false attributions under known loads and
+compare foreground input latency with sampling on and off.
+[Pressure helper](../image/guest/way-pressure) · [Agentic watcher](../services/agentic/main.rs)
+
+| Proposed use | Acceptance check |
+|---|---|
+| “Find the document about my warranty.” | Search a user-selected folder offline. Cite matching files and excerpts. After deletion or revoked access, exclude stale hits and cached excerpts. This needs a new local index. |
+| “Did my failed service recover?” | Show the current user’s approved runbook, consent decision, execution result and observed service state. Respect cooldown and invocation limits. After a timeout, check the outcome before offering another restart. Test denial and an unknown result. [Sample runbook](../services/agentic/examples/restart-failed-service.run) |
+| “Which local action did I mean?” | Suggest a registered action and its arguments offline. Ask for clarification on ambiguity. Test clear, ambiguous and unsupported requests, with zero changes before consent. The current restart route uses an exact grammar. [AI modes](interfaces/way-ai-modes.md) |
+| “Can my local model fit?” | Compare model size, owner charges and reclaimable cache with store limits. Rebuild purged buffers from their source or report insufficient memory. Test repeated reclaim and separate owners. Login drops `MODEL_USE`, so this needs a scoped service. CPU sharing has guest evidence. GPU and NPU sharing need hardware tests. [Model store](interfaces/way-store.md) |
+
+**Existing kernel inference.** The standard Debian image loads the integer,
+fixed-point engine and decision modules and builds in the CPU model store.
+Four decision schemas default to shadow mode with no model bound. The optional
+out-of-memory hook scores samples after Linux chooses a victim. It is disabled
+in the standard kernel. The experimental scheduler scorer increased median
+wake-up lateness from 63 to 1,320 microseconds on the recorded workload.
+[Module setup](../image/debian/root.sh) · [Engine](interfaces/way-engine.md) · [OOM comparison](interfaces/way-hook.md) · [Scheduler measurements](interfaces/way-sched.md)
+
+A compositor could compare which eligible window in the user's session should
+receive focus after the current window closes. Start with `FOCUS` predictions
+in shadow mode. Preserve normal focus if the model is absent or abstains. This
+needs compositor integration and scoped access. Free text and provider calls
+belong in user space. Permissions and consent govern actions. [Decision schemas](interfaces/way-decide.md)
+
+#### If a file operation goes wrong
+
+The proposed organizer starts with a local preview. Keep names and contents on
+the device by default. For a later move feature, freeze the selected items and
+destinations at preview. Begin with same-filesystem moves. At execution, skip
+new files, symlinks, changed paths and occupied destinations. Never overwrite.
+After a permission or space error, cancellation or interruption, report each
+item as moved, skipped, failed or awaiting verification, with a reason.
+
+Record intent before each move. After a crash between moving and recording its
+result, check both paths and identities. Repeating recovery must leave the same
+state. Leave ambiguous items for the user. Undo only unchanged moves with a
+free original name. Test reuse of that name, loss of access, a missing source,
+disk full, a crash in the recording gap and an in-place edit that preserves both
+inode and size. The current gate refuses generic file writes and directory
+creation. [File-operation boundary](interfaces/way-agentic.md)
+
 ### Earlier engineering builds and preview walks
 
 On December 6, 2026, two clean *Debian* builders produced the same 1,873,018,880-byte

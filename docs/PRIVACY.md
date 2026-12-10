@@ -62,16 +62,21 @@ of guest root or someone who controls the disk.
 
 ## Interactive terminal sessions
 
-On builds with terminal assistance, `ai --assist` previews the exact question
-for its configured model before each proposal or model-suggested check. The
-preview includes the instructions, goal, subgoal, mode and any clarification.
-You can add your own observation, select particular output lines, or choose
-`step` to include the last command and its recorded outcome. With `step`, you
-can also select lines to include. Commands and output can contain filenames
-or private text. Choosing a working folder keeps its path local unless you
-include it in the goal or the evidence you share. Review the resulting prompt
-and type lowercase `send` to share it. The broker also supplies
-the usual model settings and authorization header described above.
+On builds with the shorter terminal prompts, supported OS and kernel
+questions return local facts with AI enabled. Asking one does not send
+anything to a provider or start a shell command.
+Supported questions about CPU use, mounted drives and resource pressure run
+the same local read-only helpers as the ordinary `ai` command.
+
+For a model proposal or model-suggested check, `ai --assist` shows the request
+and what you chose to share. No output is attached by default. Choose
+`details` to inspect the exact prompt, including instructions, goal, subgoal,
+mode and any clarification. Choose `evidence` to enter an observation, select
+output lines or include the last command and its recorded outcome. Commands
+and output can contain filenames or private text. Review the result and
+type lowercase `send` to submit it. The broker supplies its usual model
+settings and authorization header. Entering a fresh task clears the previous
+goal, clarification and evidence choices from its request.
 
 Command approval is separate from provider sharing. Commands approved for
 your ordinary account can access its files and network. Delegated inspection
@@ -79,8 +84,9 @@ gets a read-only snapshot of the selected folder and private temporary space,
 with no network. A manual shell takes input directly from you. The assistant
 does not capture that shell's input or output.
 
-Recovery receipts live in your private `way-assist` directory under
-`$XDG_STATE_HOME` (normally `~/.local/state`). A session ID groups each
+Your private `way-assist` directory under `$XDG_STATE_HOME` (normally
+`~/.local/state`) holds the saved review choice and recovery receipts.
+The `review-mode` file records only `each` or `together`. A session ID groups each
 step's start time, command hash and exit status when available. Goal text,
 command text and output stay out of these receipts. Separately, terminal
 scrollback and shell history can retain text. A goal passed on the command

@@ -171,32 +171,46 @@ inside Documents. Open a terminal there using the file manager's **Open in
 Terminal** option if available, or use `cd` in an existing terminal. Run
 `ai --assist` and describe your goal in your own words. From Ask Way,
 **Ctrl+Enter** or **Work on this in Terminal** opens a terminal with the entered
-goal. Review the prompts in that foreground terminal. Piped input and
-redirected output are refused for interactive approvals. Check the starting
-directory shown. Getting a model proposal requires AI enabled and a
-configured provider.
-Review the displayed prompt, including any observation you chose to share.
-At the evidence prompt, `lines` selects particular output and `step` includes
-the last command and its recorded outcome, with an option to add selected lines.
-Press **Enter** to omit evidence. Type lowercase `send` to submit the displayed
-prompt or press **Enter** to keep it local.
+goal. Keep the terminal in the foreground and check the working folder shown.
 
-| Your choice | What happens |
+On builds with the shorter prompts, try `What OS and kernel am I running?`.
+With AI enabled, the assistant shows the local OS and running kernel directly,
+even offline. You can also ask “How busy is my CPU?”, “Which drives are
+mounted?” or “Show resource pressure.” These supported questions use the
+guest's read-only helpers and need no provider setup or command approval.
+
+For a task that needs a model, the assistant shows the request and any local
+output attached. Type `send` to ask your configured provider, `details` to
+read the exact prompt, `evidence` to choose what to include, or `cancel` to
+keep it local. Sending a request does not start a command.
+
+| How you want to work | What to type |
 |---|---|
-| `plan` | Review each exact shell command before it runs as your ordinary account. Choose `run`, `edit`, `decline` or `manual`. A manual shell returns to the assistant when you type `exit`. |
-| `approve-plan` | Approve each command separately with `approve N`. Check the final sequence and type `start group N` with the displayed group number. Editing clears all previous approvals. Commands can change your files and use your network access. A failure stops the remaining steps. Earlier changes can persist. |
-| `delegate` | Review up to three commands for one subgoal. Type `run group N` to start. Each command gets a fresh read-only snapshot of your starting folder, private temporary space and no network. Hidden entries and symlinks are skipped. An unsupported folder or unavailable isolation stops the inspection. |
+| Review the plan together (default) | Read the working folder and all proposed commands (at most three). Type `run plan N` with the displayed plan number to run that exact list as your ordinary account, or `decline` to run none. Commands can change your files and use your network. A failure stops the remaining steps. Earlier changes can persist. |
+| Review each command | Type `each` at the plan. The same commands appear one at a time. Choose `run`, `edit`, `decline` or `manual`. An edit comes back for review. Type `exit` in a manual shell to return. |
+| Run an isolated inspection | Type `delegate` to request a model plan and review the proposed group. Approve the displayed `run group N` to run up to three commands. Each command gets a fresh read-only snapshot, private scratch space and no network. Hidden entries and symlinks are skipped. |
+
+At **Next task**, type `mode` to choose `each` or `together` for your account.
+You can also run `ai --assist --mode each` or `ai --assist --mode together`
+in a terminal. The saved choice sets how future plans are presented. Every
+new plan still needs your approval. Type `help` for more controls, including
+`approve-plan` to approve each step before starting the sequence.
+Enter a new request to continue, or press **Enter** to finish.
+On the earlier engineering image `4a67e789…`, the first
+plan presented commands individually and the provider prompt showed its full
+contents up front.
 
 Isolated inspection refuses your entire home directory and system directories.
 If the desktop opened the session in your home, you can still use ordinary
 guided commands or an approved ordinary batch there. To inspect just one
-folder, type `folder` at “What next?” and enter the path. The previous
+folder, type `folder` at **Next task** and enter the path. The previous
 command and output are cleared from the evidence choices. Check the new
 folder before drawing conclusions from earlier results.
 
-The runner checks the owner's AI and agent-automation choices before each
-command. Use `status` to see what ran and `verify` to check an outcome. For a
-proposed check, `run` inspects an isolated snapshot and `run live` uses your
+Before each proposed shell command runs, the runner checks the owner's AI
+and agent-automation choices. Use `status` to see what ran and `verify` to
+check an outcome. For a proposed check, `run` inspects an isolated snapshot
+and `run live` uses your
 ordinary account. A matching output line confirms only that observation.
 After an interruption, `ai --assist --receipts` lists session IDs and
 `ai --assist --resume ID` shows recorded step outcomes. A pending entry can

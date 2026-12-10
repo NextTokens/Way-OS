@@ -99,20 +99,22 @@ still be reversed. Report partial upgrades and steps that need human recovery.
 
 #### Interactive terminal assistance
 
-With `ai --assist`, describe a goal in your own words. The configured model
-can propose commands or ask for clarification. Each request previews the exact
-prompt, including any observation you choose to share. Review, edit or decline
-each command, or take over in your own terminal. To hand over part of a task,
-choose one of two scopes.
+With `ai --assist`, ask a question or describe a task in a foreground
+terminal. Supported OS and kernel questions return local facts with AI
+enabled. CPU usage, mounted drives and resource pressure also have local
+read-only answers. For a model request, the short prompt shows the goal and any
+evidence you choose to attach. You can inspect the full prompt before sending.
 
-- **Inspect a folder.** Approve up to three exact commands for one subgoal.
-  Each gets a fresh read-only snapshot of the selected folder, private scratch
-  space and no network access.
-- **Change ordinary user files.** Approve each command in advance, review the
-  final list and explicitly start it. An edit clears the approvals. A failure
-  or interruption stops later steps. Earlier changes can persist.
+The default `together` mode shows at most three ordinary-account commands
+and the working folder. One explicit approval runs only that displayed list.
+Type `each` to review and edit the same commands individually. The review
+choice can be saved per user. Each new plan needs a new approval. A failure
+stops the remaining steps, and earlier changes can persist. For read-only
+inspection, `delegate` uses an isolated snapshot of a chosen folder, private
+scratch and no network.
 
-The runner rechecks the owner's AI and automation choices before each command.
+The runner rechecks the owner's AI and automation choices before each
+approved shell command.
 Recovery receipts record command hashes and exit status. After a crash, an
 unfinished step can already have changed a file. You can ask for a fresh
 verification and inspect the result before deciding whether to retry.
@@ -154,6 +156,22 @@ over HTTPS to an external model through a private test relay. A proposal
 appeared in the terminal in about eight seconds. The reviewer declined it,
 so the proposed command did not run. Outcome checks remain necessary for
 each new task.
+
+The shorter prompts were tested in two installed KVM guests using an
+engineering overlay (SHA-256
+`ed4dfc84ad2df1064ff2eab5368d6cbe6a2719043864377311b8df040dfbfa9c`)
+over the `4a67e789…` image. With AI enabled and no external network,
+the assistant reported WayLinux 0.1 Preview and kernel `7.3.4-way+`
+directly, and a separately chosen OS question also stayed local. Those
+queries made zero provider requests.
+
+For a new task changing two files, the reviewer compared the whole resulting
+directory with its expected contents. The comparison passed with one approval
+for the displayed plan, after switching the same plan to individual review,
+and in a fresh session that remembered individual review. Each run submitted
+one confirmed request to the local test endpoint. On a separate opted-out
+first boot, the local question and model request were both refused. Both
+guests passed their complete stopped-kernel-journal checks.
 
 #### Where AI can help inside WayOS and the kernel
 

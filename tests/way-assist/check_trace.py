@@ -12,6 +12,7 @@ and an ordinary account in a disposable guest.
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -32,7 +33,8 @@ def check(case, directory):
     wire = document('native-https-body')['messages']
     require(any(m['role'] == 'user' and m['content'].encode() == frame for m in wire),
             'The captured provider request does not contain the emitted frame.')
-    require(json.loads(frame)['goal'] == case['goal'], 'Task differs from the supplied case.')
+    request = json.loads(frame)
+    require(request['goal'] == case['goal'], 'Task differs from the supplied case.')
     reply = (directory / 'raw-model-reply').read_bytes()
     transport = document('transport.json')
     require((transport['frame_sha256'], transport['reply_sha256']) == (digest(frame), digest(reply)),
@@ -40,12 +42,17 @@ def check(case, directory):
     steps = json.loads(reply)['commands']
     require(isinstance(steps, list) and steps, 'Missing model proposal.')
     transcript = (directory / 'display-and-execution').read_bytes().replace(b'\r\n', b'\n')
+    prompts = re.split(rb'Run (?:this command|these [0-9]+ commands)\? \[y/N\] > ', transcript)
+    together = request['mode'] == 'together'
+    require(together or request['mode'] == 'guided', 'Expected grouped or per-command review.')
+    require(len(prompts) == 1 + (1 if together else len(steps)), 'Unexpected number of approval prompts.')
     receipt = document('installed-runner-receipt.json')['steps']
     require(len(steps) == len(receipt), 'Executed step count differs from the proposal.')
-    for proposed, executed in zip(steps, receipt):
+    for index, (proposed, executed) in enumerate(zip(steps, receipt)):
         command = proposed['command'].encode()
         reason = proposed['why'].encode()
-        require(command and reason and b'$ ' + command + b'\n' in transcript and reason in transcript,
+        display = prompts[0 if together else index]
+        require(command and reason and b'$ ' + command + b'\n' in display and reason in display,
                 'The terminal display does not contain the model command and explanation.')
         require(executed['sha256'] == digest(command) and type(executed['status']) is int
                 and executed['status'] == 0, 'The runner did not successfully execute that exact step.')

@@ -19,6 +19,8 @@ home-path | services/Makefile | /home/build | builds remap the builder's home fo
 home-path | tools/build-kernel.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tests/way-reprobuild/selftest.py | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | hosttests/way-consent/tests/transitions.rs | /home/user | a sample file path inside a consent request of a unit test; no account exists
+home-path | image/guest/way_assist_run.py | /home/user | temporary home created on a fresh private filesystem for one isolated inspection command
+home-path | tests/way-assist-run/test.py | /home/user | fixture writes a temporary file in the isolated inspection home and checks that the next command gets a fresh home
 home-path | tests/way-agentic/user-test.sh | /home/waytestretry | home of a disposable account that the test creates inside a test guest
 home-path | tests/way-image/walk.py | /home/wayuser | home of the synthetic account of the test image, inside the guest
 machine-path | tools/instance/debian/seed/user-data | /mnt | the Debian-base test guest mounts its own seed disk here; not a path of the host

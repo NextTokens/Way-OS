@@ -41,7 +41,7 @@ INSTALLER_AST_SHA256 = {
     'walk.install_with_kiosk_probe': '06142bf1f5bfa6769767a7afd871ceb22841f3809d40973b57073b3eaa950f0e',
 }
 WALK_CALLS_SHA256 = {
-    'walk.<module>': 'ce03b639868e593f96ba1e44b429180ac52b4a82096c463d3f70f4c8bdd4e583',
+    'walk.<module>': 'e5e72e45dd055c074f4bbd60a9ab9d08b0c077653d86d84de1342168699bcd4d',
     'walk.<module>.Boot.__init__': '459962c8642b274f6d8c5084afa02d44b0f0e4bb677d02163f81010010032605',
     'walk.<module>.Boot.audit_count': '857c469abeaf9a7b571f6d5b5863a9fb70965fa26229e85d1474d7beaaecbdb1',
     'walk.<module>.Boot.desktop_visible': 'b8cb0dce754bcea07ebfba252d65ee6c6d304457d2eda07a17c645888014e931',
@@ -55,7 +55,6 @@ WALK_CALLS_SHA256 = {
     'walk.<module>.ai_configuration_on_disk': '44ed7a5e8e02abeab69d7473002264d9960584789c86c74d32dc5d095f2c24e3',
     'walk.<module>.guest_ui_font': '960212a392c3ce44de65b3d431d90bfaf5ee2f7d6133cb259769c893154e0869',
     'walk.<module>.main': 'a3eba579ab3014205a1fe351c914551c8be630f0917137e1ec5779249106c990',
-    'walk.<module>.on_walk': '8412f799eff9abc960ba108fc561582a8fe1515499bbfb779eb7b241fbfcf830',
     'walk.<module>.serial_brand_faults': '8a8c7a5faff88ea06b095ba534a2cc7ce17c805feb05d2c50b01b84d851c0049',
 }
 # These pins cover selected calls and aliases in walk.py, including calls
@@ -176,7 +175,7 @@ MODAL_DIALOG = re.compile(_WORD % rb'ModalDialog')
 # confined to its source-list line, whose digest changes with each build.
 PRODUCT_MARKERS = {
     'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js':
-        ('AI MOCK UI provenance styling', '9d09cdcd573849f349cff5baf2ce967ceb0f640410f68f1686402058f412b532',
+        ('AI MOCK UI provenance styling', '5302462f5b8a5fd2be6bee7b66a8d7e4a38ef1d7af410fb55eef7c18014a4bf3',
          (b'AI MOCK',)),
     'usr/share/mime/magic':
         ('MIME database PEM signature text', 'e748a2a8516f1ef90fe17a29de24fbb227dd87a0d6609eea9222e2bc0d19d636',

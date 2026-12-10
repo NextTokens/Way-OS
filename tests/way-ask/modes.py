@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Product broker and setup against a local TLS test double; no provider account."""
+"""Product broker and setup against a local TLS test double; no provider account.
+After BIN SETUP WORK, pass --local-facts for focused ordinary-user coverage.
+Run --local-facts-fixture under unshare --user --map-root-user --mount --propagation private.
+"""
 import http.server
 import errno
 import json
 import os
+import platform
 from pathlib import Path
 import resource
 import select
@@ -179,6 +183,7 @@ def setup(operation, endpoint='', model='', key='', test_root=install,
 def blocked_validator(path):
     path.write_text('''#!/usr/bin/env python3
 import os
+import platform
 from pathlib import Path
 import time
 base = Path(__file__)
@@ -200,10 +205,121 @@ def wait_for(path):
     raise AssertionError(f'{path.name} did not appear')
 
 
-def broker():
+def broker(*extra):
     return start('wayllm-broker', ['--config', str(install / 'etc/wayllm/providers.d'),
                                   '--keys', str(install / 'etc/wayllm/keys'),
-                                  '--ca-file', str(WORK / 'ca.pem')])
+                                  '--ca-file', str(WORK / 'ca.pem'), *extra])
+
+
+def check_local_facts():
+    release = platform.freedesktop_os_release()
+    os_line = '[AI LOCAL FACT] Operating system: '
+    kernel = '[AI LOCAL FACT] Running kernel: ' + platform.release()
+    both = [os_line + release['PRETTY_NAME'], kernel]
+    examples = (
+        (('What', 'OS', 'and', 'kernel', 'am', 'I', 'running?'), both),
+        (('--', 'What is the OS and Kernel version of this VM?'), both),
+        (('--', 'What OS am I running'), [os_line + release['NAME']]),
+        (('--', 'What operating system am I running?'), [os_line + release['NAME']]),
+        (('--', 'What is the OS running?'), [os_line + release['NAME']]),
+        (('--', 'What is the OS running on this device?'), [os_line + release['NAME']]),
+        (('--', 'What kernel am I running?'), [kernel]),
+        (('--', 'What is the kernel version?'), [kernel]),
+        (('--', '  WHAT KERNEL VERSION AM I RUNNING?  '), [kernel]),
+    )
+    before = len(requests)
+    for args, expected in examples:
+        result = ai(*args)
+        labelled = [line for line in result.stdout.decode().splitlines() if line.startswith('[AI ')]
+        prefix = '[AI LOCAL FACT] '
+        width = 79 - len(prefix)  # non-terminal ai output uses 80 columns, leaving the last free
+        wrapped = []
+        for line in expected:
+            value = line.removeprefix(prefix)
+            wrapped.extend(prefix + value[i:i + width] for i in range(0, len(value), width))
+        check(result.returncode == 0 and labelled == wrapped, 'only requested local fields, labelled')
+    prompt = b'What kernel am I running?'
+    packet = struct.pack('<HHIQIIII16s48s', 3, 17, 7, 0, 32, 0, 0, len(prompt), b'', b'') + prompt
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+        sock.connect('/proc/self/cwd/wayllm-broker.sock')
+        sock.sendall(packet)
+        wire = sock.recv(4096)
+    header = struct.Struct('<HHIiIII16s48s64s')
+    version, kind, req_id, status, flags, provenance, length, provider, model, error = header.unpack_from(wire)
+    check((version, kind, req_id, status, flags, provenance) == (3, 17, 7, 0, 0, 3) and
+          not any(provider + model + error) and length == len(wire) - header.size and
+          wire[header.size:].decode() == kernel.removeprefix('[AI LOCAL FACT] '),
+          'wire response identifies local facts and contains no provider, model or extra fields')
+    check(len(requests) == before, 'local questions send zero provider requests')
+
+
+def focused_facts():
+    start('way-askd', [])
+    b = broker()
+    check_local_facts()
+    for args in [('What is the OS running on my server?',), ('What is the OS running? Explain.',),
+                 ('--model', 'test-model', 'What OS am I running?'),
+                 ('--provider', 'primary', 'What OS am I running?')]:
+        check(ai(*args).returncode == 3, 'unmatched or explicit request follows ordinary provider route')
+    stop(b)
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
+    b = broker()
+    check_local_facts()
+    for args in [('--provider', 'primary', 'What OS am I running?'),
+                 ('--model', 'test-model', 'What OS am I running?'),
+                 ('What OS do you recommend?',)]:
+        before = len(requests)
+        result = ai(*args)
+        check(result.returncode == 0 and b'[AI MODEL/UNVALIDATED]' in result.stdout and
+              len(requests) == before + 1, 'explicit or unmatched question retains model provenance')
+    stop(b)
+    record = WORK / 'setup-choice'
+    record.touch(mode=0o600)
+    record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
+    b = broker('--setup-file', str(record))
+    before = len(requests)
+    result = ai('--', 'What OS and kernel am I running?')
+    check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
+          len(requests) == before, 'owner setup denial precedes both local facts and provider')
+    stop(b)
+
+
+def fixture_facts():
+    # Invoke only in a private mount namespace owned by a mapped ordinary user.
+    # Only the test process tree sees the bind mount. The backing file is in WORK.
+    mapping = Path('/proc/self/uid_map').read_text().split()
+    assert os.geteuid() == 0 and len(mapping) == 3 and mapping[0] == '0'
+    assert int(mapping[1]) != 0 and mapping[2] == '1'
+    source = WORK / 'synthetic-os-release'
+    source.write_text('NAME="Fixture OS"\nPRETTY_NAME="Fixture OS 2"\nEXTRA=omit-me\n')
+    subprocess.run(['mount', '--bind', str(source), '/etc/os-release'], check=True)
+    start('way-askd', [])
+    record = WORK / 'setup-choice'
+    record.touch(mode=0o600)
+    record.write_text('recorded=1\nai=enabled\nagents=disabled\n')
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
+    b = broker('--setup-file', str(record))
+    check_local_facts()
+    source.write_text('NAME="Fixture OS"\n')
+    result = ai('What OS and kernel am I running?')
+    check(result.returncode == 1 and b'local operating system information unavailable' in result.stdout
+          and not requests, 'missing requested release field is a local error without provider fallback')
+    result = ai('What kernel am I running?')
+    check(result.returncode == 0 and b'[AI LOCAL FACT] Running kernel:' in result.stdout and not requests,
+          'kernel-only question is independent of OS release metadata')
+    source.write_text('NAME="' + 'X' * 100 + '"\n')
+    result = ai('--brief', 'What OS am I running?')
+    check(result.returncode == 0 and b'[AI NOTICE] answer cut short' in result.stdout and
+          b'[AI LOCAL FACT]' in result.stdout and not requests, 'brief local reply retains truncation notice')
+    source.write_text('NAME="unfinished\n')
+    result = ai('What OS am I running?')
+    check(result.returncode == 1 and b'[AI ERROR]' in result.stdout and not requests,
+          'malformed selected release value fails locally')
+    record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
+    result = ai('What OS am I running?')
+    check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and not requests,
+          'changing the same owner-controlled setup record revokes local answers')
+    stop(b)
 
 
 def active_key():
@@ -227,6 +343,14 @@ def check_key_file_boundaries(key_file):
 
 
 try:
+    if sys.argv[4:] == ['--local-facts-fixture']:
+        fixture_facts()
+        print(f'PASS mapped-user source and setup fixtures: {checks} checks')
+        sys.exit(0)
+    if sys.argv[4:] == ['--local-facts']:
+        focused_facts()
+        print(f'PASS local facts: {checks} checks')
+        sys.exit(0)
     if sys.argv[4:] == ['--credential-lengths']:
         endpoint = f'https://localhost:{server.server_port}/answer'
         start('way-askd', [])
@@ -448,6 +572,7 @@ try:
           'waiting removal completed after setup without resurrecting its key')
     b = broker()
     a = start('way-askd', [])
+    check_local_facts()
     result = ai('hello')
     check(result.returncode == 3 and b'[AI ERROR] AI not configured.' in result.stdout and
           not requests, 'no provider: CLI returns mode and sends no request')
@@ -576,7 +701,7 @@ try:
 
     eb = start('wayllm-broker', ['--config', str(egress_conf),
                                  '--keys', str(egress_keys),
-                                 '--ca-file', str(WORK / 'ca.pem')])
+                                 '--ca-file', str(WORK / 'ca.pem'), *extra])
     ea = start('way-askd', [])
     result = ai('--provider', 'allowed', 'hello')
     check(result.returncode == 0 and allowed_key.stat().st_atime > 1_000_000,

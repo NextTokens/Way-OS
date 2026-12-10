@@ -22,6 +22,7 @@
 #define WAY_ASK_CUT_LENGTH 1u
 #define WAY_ASK_MOCK 1u
 #define WAY_ASK_MODEL 2u
+#define WAY_ASK_LOCAL_FACT 3u
 /* The original typed errors keep their numbers. Transport failures are refined. */
 enum {
     WAYLLM_OK = 0, WAYLLM_ERR_BAD_REQUEST = -1, WAYLLM_ERR_PROVIDER = -2,

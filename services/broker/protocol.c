@@ -35,7 +35,9 @@ int way_ask_response_valid(const way_ask_request *q, const way_ask_response *r, 
         memchr(r->provider, 0, sizeof(r->provider)) && memchr(r->model, 0, sizeof(r->model)) &&
         (r->status < 0 ? r->text_len == 0 && !r->flags && !r->provenance :
          r->status == 0 && r->text_len &&
-         (r->provenance == WAY_ASK_MOCK || r->provenance == WAY_ASK_MODEL));
+         (r->provenance == WAY_ASK_MOCK || r->provenance == WAY_ASK_MODEL ||
+          (r->provenance == WAY_ASK_LOCAL_FACT && !q->provider[0] && !q->model[0] &&
+           !r->provider[0] && !r->model[0])));
 }
 int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_response *r, int attached)
 {

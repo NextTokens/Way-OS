@@ -3,6 +3,7 @@
  * provider selection and kernel-authenticated synchronous invocations only. */
 #include "server.h"
 #include "provider.h"
+#include "local_facts.h"
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -50,6 +51,7 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
         fprintf(stderr, "wayllm-broker: requester uid=%u proc=%llu\n", owner.uid, (unsigned long long)owner.proc);
         way_peer_close(&owner);
     }
+    if (way_ask_local_facts(q, r)) return;
     const char *name = q->provider[0] ? q->provider : default_provider;
 #ifdef WAY_ASK_TEST_MOCK
     if (name && !strcmp(name, "mock")) { provider_mock(q, r); return; }

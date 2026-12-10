@@ -34,8 +34,8 @@ the maintained distribution libraries instead of a second vendored TLS stack.
   and exits before the broker starts or contacts any endpoint.
   Configuration is read
   at startup, so a change takes effect on restart. A bad table prevents startup.
-- `way-askd` owns endpoint `way-ask`. A question produces **one** broker invocation with
-  the configured provider's chat request template. The route is a separate small process,
+- `way-askd` owns endpoint `way-ask`. Each question goes to the broker once. It answers supported local
+  questions directly and routes other questions to the configured provider. The route is a separate small process,
   not part of the action gate. It has no verb registry, planner, executor or shell execution.
 - `ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION`
   joins its question arguments with spaces. It works from any shell. Default: 120 output
@@ -48,6 +48,30 @@ The endpoint directory is writable by the broker and its route group. Socket per
 may allow other users to ask questions; neither configuration nor credentials belong in
 that directory. The broker and answer route have separate service users. The route can
 create its socket, while only the broker can traverse the credential directory.
+
+### Local OS and kernel questions
+
+With AI enabled, enter `What OS and kernel am I running?` in Ask Way or run
+`ai 'What OS and kernel am I running?'` in a terminal. Both show the installed
+OS display name and the running kernel release, each labelled `[AI LOCAL FACT]`.
+The broker reads `PRETTY_NAME` from `/etc/os-release` (or `/usr/lib/os-release`
+if the first path is missing) and the release field from `uname(2)`. An OS-only
+question uses `NAME`; a kernel-only question reads only the running release.
+Neither an account nor a network connection is needed. If the requested local
+information is unavailable, the question returns a labelled error locally. The OS reader
+accepts up to 16 KiB of metadata and up to 255 printable ASCII bytes for the display field.
+
+The default route recognizes these complete questions, ignoring ASCII letter case,
+outer spaces and a final question mark:
+
+| Requested information | English question |
+| --- | --- |
+| OS | What OS am I running? · What operating system am I running? · What is the OS running? · What is the OS running on this device? |
+| Kernel | What kernel am I running? · What kernel version am I running? · What is the kernel version? |
+| Both | What OS and kernel am I running? · What is the OS and Kernel version of this VM? |
+
+Other prose and explicit `--provider` or `--model` selections follow the existing
+provider route. Turning AI off in setup also turns off these answers.
 
 ### Start-up ordering
 
@@ -158,7 +182,7 @@ reply allowance, bounded by the old 30-second call limit.
 | answer | exactly text length, 0–1023 |
 
 Response header: 152 bytes. One entire response is delivered in the same shim call.
-Provenance 1 = deterministic mock; 2 = model/unvalidated. Flag 1 means the brief view or
+Provenance 1 = deterministic mock; 2 = model/unvalidated; 3 = local OS fact (empty provider and model). Flag 1 means the brief view or
 mock bound cut the text. Errors have no answer, flags or provenance, and a fixed diagnostic
 chosen by the broker; upstream error bodies are never relayed. There are no response files,
 fetches or later calls that could escape the original deadline.
@@ -231,7 +255,7 @@ keys are never tracked: the host tests generate throwaway fixtures only inside t
 | -21 | AI not configured: no provider or no usable credential; no network request |
 
 `ai` flushes its wait line before calling. Every physical model line, including blank lines
-and wraps, starts `[AI MODEL/UNVALIDATED] `; mock lines start `[AI MOCK] `. C0 controls,
+and wraps, starts `[AI MODEL/UNVALIDATED] `; mock lines start `[AI MOCK] ` and local facts start `[AI LOCAL FACT] `. C0 controls,
 DEL, C1 controls, invalid UTF-8, and Unicode direction/format controls are shown as escapes.
 Tabs are shown as `\t`. Newlines produce a fresh labelled line. Valid Unicode is preserved,
 counted conservatively as two cells per character. Width comes from `TIOCGWINSZ`, then

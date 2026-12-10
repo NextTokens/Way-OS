@@ -152,14 +152,16 @@ int main(int argc, char **argv)
         snprintf(line,sizeof(line),"status=%d: %s",r.status,why);
         emit("AI ERROR",line,strlen(line),cols); return 1;
     }
+    const char *label;
+    switch (r.provenance) {
+    case WAY_ASK_LOCAL_FACT: label = "AI LOCAL FACT"; break;
+    case WAY_ASK_MODEL: label = "AI MODEL/UNVALIDATED"; break;
 #ifdef WAY_ASK_TEST_MOCK
-    const char *label = r.provenance==WAY_ASK_MOCK ? "AI MOCK" : "AI MODEL/UNVALIDATED";
-#else
-    if (r.provenance != WAY_ASK_MODEL) {
+    case WAY_ASK_MOCK: label = "AI MOCK"; break;
+#endif
+    default:
         fputs("[AI ERROR] answer provenance refused\n", stderr); return 1;
     }
-    const char *label = "AI MODEL/UNVALIDATED";
-#endif
     if (emit(label,r.text,r.text_len,cols)) return 1;
     if (r.flags & WAY_ASK_CUT_LENGTH) {
         const char *notice="answer cut short: length limit reached";

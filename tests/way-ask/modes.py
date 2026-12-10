@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import patch
 
 BIN, SETUP, WORK = map(lambda value: Path(value).resolve(), sys.argv[1:4])
 WORK.mkdir(mode=0o700, parents=True)
@@ -306,10 +307,41 @@ def check_local_facts(os_display=None):
     check(len(requests) == before, 'local questions send zero provider requests')
 
 
+def assistant_local_answer():
+    module = Path(__file__).resolve().parents[2] / 'image/guest/way_assist_facts.py'
+    answer = runpy.run_path(str(module))['local_answer']
+    answer.__globals__['AI'] = str(BIN / 'ai')
+    return answer
+
+
 def focused_facts():
     start('way-askd', [])
     b = broker()
     check_local_facts()
+    answer = assistant_local_answer()
+    before = len(requests)
+    os_only = answer('Please tell me which Linux distribution I am using.')
+    kernel_only = answer('What is the version of the running kernel?')
+    both = answer('Which distribution and kernel release is this machine running?')
+    check(os_only.startswith('[AI LOCAL FACT] Operating system: ') and 'Running kernel:' not in os_only
+          and kernel_only == '[AI LOCAL FACT] Running kernel: ' + platform.release()
+          and both == os_only + '\n' + kernel_only and len(requests) == before,
+          'interactive local questions compose only the requested observed OS and kernel fields')
+    for phrase in ('Upgrade my kernel', 'What is a kernel?', 'kernel',
+                   'Show my CPU usage and remove unused packages', 'What OS am I running? Ask the provider.',
+                   'List mounted drives on another server', 'Show my kernel and graphics driver version'):
+        check(answer(phrase) is None and len(requests) == before,
+              'ambiguous, remote or mixed request has no local execution or provider submission')
+    with patch.object(subprocess, 'run') as launch:
+        check(answer('Check my CPU usage and restart a service') is None and not launch.called,
+              'a mixed request starts no program')
+        launch.return_value = subprocess.CompletedProcess([], 0, b'[AI MODEL/UNVALIDATED] fixture\n')
+        check('unavailable' in answer('What kernel am I running?'), 'unexpected provenance is never displayed')
+        rows = [f'[AI LOCAL COMMAND] fixture row {i}' for i in range(40)]
+        launch.return_value = subprocess.CompletedProcess([], 0, '\n'.join(rows).encode())
+        summary = answer('List mounted drives').splitlines()
+        check(len(summary) == 24 and summary[-1] == rows[-1] and '17 display lines omitted' in summary[-2],
+              'long local reports retain their final status and count the omitted lines')
     for text in ['What OS\tam I running?', 'What OS am I running?\n']:
         result = ai('--', text)
         check(result.returncode == 2 and not requests, 'control whitespace retains global input rejection')
@@ -322,6 +354,13 @@ def focused_facts():
     setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
     b = broker()
     check_local_facts()
+    before = len(requests)
+    check(answer('What OS and kernel is the VM running?') == both and len(requests) == before,
+          'a configured provider receives no interactive identity question')
+    for phrase in ('Check my processor utilization', 'Which disks are mounted?', 'Show my resource pressure'):
+        observed = answer(phrase)
+        check(observed and observed.startswith(('[AI LOCAL COMMAND]', '[AI ERROR]')) and len(requests) == before,
+              'the selected fixed observation stays local even when its installed helper is unavailable')
     for args in [('--provider', 'primary', 'What OS am I running?'),
                  ('--model', 'test-model', 'What OS am I running?'),
                  ('What OS do you recommend?',)]:
@@ -338,6 +377,10 @@ def focused_facts():
     result = ai('--', 'What OS and kernel am I running?')
     check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
           len(requests) == before, 'owner setup denial precedes both local facts and provider')
+    for phrase in ('Tell me my kernel release', 'Show my CPU use', 'List my mounted disks', 'Show resource pressure'):
+        denied = answer(phrase)
+        check(denied.startswith('[AI ERROR]') and 'AI is off' in denied and len(requests) == before,
+              'interactive local answers and commands honor opt-out without provider use')
     stop(b)
 
 
@@ -375,6 +418,8 @@ def fixture_facts():
         result = ai('What OS and kernel am I running?')
         check(result.returncode == 1 and b'local operating system information unavailable' in result.stdout
               and not requests, 'unavailable or malformed local identity never falls back to a provider')
+        check('local operating system information unavailable' in assistant_local_answer()('Check my distro')
+              and not requests, 'an unavailable interactive fact remains an explicit local error')
     result = ai('What kernel am I running?')
     check(result.returncode == 0 and b'[AI LOCAL FACT] Running kernel:' in result.stdout and not requests,
           'kernel-only question is independent of OS release metadata')
@@ -409,6 +454,11 @@ def command_checks():
     cpu = ai('Show', 'CPU', 'usage')
     check(cpu.returncode == 0 and b'Command: /usr/bin/vmstat -n -w -y 1 1' in cpu.stdout and
           b'CPU executing:' in cpu.stdout and b'I/O wait' in cpu.stdout, 'terminal samples real interval CPU')
+    answer = assistant_local_answer()
+    check('CPU executing:' in answer('What is my processor utilization?') and
+          '[AI LOCAL COMMAND] Command: /usr/bin/lsblk' in answer('Could you list my mounted disks?') and
+          'pressure fixture' in answer('Check the system resource pressure') and not requests,
+          'interactive questions use the same ordinary-user CPU, block device and pressure observations')
     check(ai('show CPU usage!').returncode == 0 and ai("what's my CPU usage?").returncode == 0,
           'common CPU wording and terminal punctuation use local execution')
     mounts = ai('--', 'show me my mounted drives')

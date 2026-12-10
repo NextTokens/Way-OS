@@ -497,6 +497,30 @@ class SessionTests(unittest.TestCase):
                     self.assertEqual(f.transcript.count(scope), 2)
                     self.assertIn(APP['ORDINARY_SCOPE'], f.transcript)
 
+    def test_delegated_retry_after_clarification_preserves_scope(self):
+        f = Fixture(['n', 'delegate', 'y', 'the working folder', 'retry', 'yes', '', ''])
+        replies = iter([{'question':'Which location?'}, ONE])
+        def clarify_then_propose(payload):
+            f.sent.append(json.loads(payload))
+            return json.dumps(next(replies)).encode()
+        f.session.planner = clarify_then_propose
+        f.session.run()
+        self.assertEqual([req['mode'] for req in f.sent], ['delegated', 'delegated'])
+        self.assertEqual(f.sent[-1]['clarification']['answer'], 'the working folder')
+        self.assertFalse(f.ran)
+
+    def test_losing_terminal_at_execution_approval_refuses_the_command(self):
+        f = Fixture(['y'], plan=ONE)
+        # First the owner confirms sending. The terminal is then lost during planning.
+        def require_terminal():
+            if f.sent:
+                raise Problem('Return to the foreground terminal before approving.')
+        f.session.prepare_approval = require_terminal
+        with self.assertRaisesRegex(Problem, 'foreground terminal'):
+            f.session.plan('together')
+        self.assertEqual(len(f.sent), 1)
+        self.assertFalse(f.ran or f.journal.events)
+
     def test_user_target_precedes_model_and_survives_verification_retry(self):
         for actual, answer in [('expected local value', 'matched the expected whole'),
                                ('different', 'did not match the expected whole')]:

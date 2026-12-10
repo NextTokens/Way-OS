@@ -31,11 +31,8 @@ image fails when
     (tools/instance/debian/archive-pins), and no other;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
     shipped as they are, or a sysctl file read after them sets one of their keys;
-  - (rule R1) ai's exact restart request has not exactly the image's one route
-    (image/packages/action_route.py): ai's wrapper, /usr/local/bin/ai, is not byte for byte the
-    image's (on any image but the agentic one the wrapper that names the base action client and
-    then runs ai through the ordinary launcher; on the agentic image the one that names no
-    client), the base action client is missing or not image/guest/way-action's bytes (on the
+  - (rule R1) the ordinary question wrapper differs from the one shared by every image,
+    the base action client is missing or not image/guest/way-action's bytes (on the
     agentic image: is there at all), the agentic image's client is not the bytes of the commit the
     manifests name, the desktop's Ask entry is not its bytes, any of them is not a regular file of
     one name with mode 0755 owned by root (0:0; an owner not known is refused), a folder on the
@@ -117,7 +114,7 @@ import disklayout  # noqa: E402  pylint: disable=wrong-import-position
 _shipguard_spec = importlib.util.spec_from_file_location('way_shipguard', Path(__file__).with_name('shipguard.py'))
 shipguard = importlib.util.module_from_spec(_shipguard_spec)
 _shipguard_spec.loader.exec_module(shipguard)
-# The route of ai's exact restart request (rule R1), the module the shipment guard judges it by.
+# The question wrappers and explicit restart clients (rule R1), the module the shipment guard judges it by.
 action_route = shipguard.action_route
 
 PACKAGES = ROOT / 'image/packages/debian'
@@ -140,10 +137,7 @@ MERGED = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/
 LOADER = '/lib64/ld-linux-x86-64.so.2'
 LIBRARY_DIRS = ('usr/lib/x86_64-linux-gnu', 'usr/lib', 'usr/lib64')
 EXPOSURE = 'etc/sysctl.d/99-way-kernel-exposure.conf'
-# ai's one exact request (services/ask/ai.c) and the action client its wrapper hands it to: on
-# every image but the agentic one the base client (image/guest/way-action), named by the wrapper;
-# on the agentic image ai's built-in default, its package's client (rule A1 judges its bytes).
-# The whole route's bytes, modes, owners and names: image/packages/action_route.py (rule R1).
+# Pin the question wrappers and the profile's explicit restart client (rule R1).
 AI_WRAPPER = action_route.AI_WRAPPER
 BASE_ACTION = action_route.BASE_ACTION
 POLICY = ROOT / 'image/programs.policy'
@@ -962,7 +956,7 @@ class Judge:
                 self.fail(f'{path} sets {sorted(touched)} after the image\'s own settings')
 
     def action_route(self, tree):
-        """Rule R1: the image's one route for ai's exact restart request, by the caller's word
+        """Rule R1: the image's question and explicit action clients, by the caller's word
         (--agentic, which must agree with the agentic manifest on the disk), judged by
         image/packages/action_route.py: every file of the route by its whole bytes (the agentic
         client by the commit's, as rule A1 reads it), its mode, its owner (0:0) and its one name,

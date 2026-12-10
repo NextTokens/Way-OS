@@ -1,51 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test of the route of ai's one exact request (`ai restart way-w1-harmless`) on the images.
-
-    python3 tests/way-image/action_route_test.py
-
-ai (services/ask/ai.c) execs an action client with three fixed arguments. Before the base client
-existed, the standard and Secure Boot previews had none (the agentic image's, ai's default, is
-only in the agentic image) and a reader's preview printed "action client unavailable". Here:
-
-  - the base client (image/guest/way-action) with stand-ins for id and systemctl, by rewriting
-    its one PATH line to a folder of them: the exact argument vector starts the caller's own
-    fixed request unit (way-image-restart.service for the image owner, way-seats-restart@USER
-    for another account), with --no-ask-password, and its exit status is the unit's (an
-    approval 0, a denial or the agents-disabled refusal not 0); any other argument vector,
-    service name or account name is refused with 2 before systemctl runs; the caller's PATH and
-    WAY_ACTION_CLIENT choose nothing;
-  - image/debian/root.sh's own wrapper lines, run in a stand-in root for a standard payload and
-    for an agentic one (its agentic/ folder, its package's client installed as its installer
-    does, and its manifest), each judged by rule R1's module (image/packages/action_route.py) by
-    the builder's word for its kind: the standard one writes the client and ai's whole wrapper that names
-    it, the bytes R1 requires; the agentic one keeps ai's default route and gains neither the
-    base client nor a name for it; R1 refuses the standard root as root.sh made it before the
-    base client;
-  - the routes that bypass the request, planted in either root: a wrapper that names the client
-    and then runs anything but ai (`exec /bin/true`, a line before or after, ai without the
-    launcher or with other arguments, a later override of the client), the wrapper or a client as
-    a link, a second name, a writable or non-executable mode, a changed desktop Ask entry, an
-    `ai` ahead in PATH: each is refused by R1;
-  - each route file's owner: root's (0:0) on the image root.sh runs in as root; a file with the
-    project's bytes and mode 0755 owned by an ordinary account, by root with another group, by an
-    id whose low 16 bits are 0, or whose owner the disk's entry() does not give, is refused (the
-    ext4 disks themselves: tests/way-image/shipguard_test.py and tests/way-packages/selftest.py);
-  - the folders on the way to each route file (the root, /usr, /usr/local, /usr/local/bin, /usr/lib
-    and each route file's own folder; /usr/local/sbin and the other image's client folder when
-    there): each must be a real folder owned by 0:0 that neither its group nor others may write;
-    one owned by an ordinary account or group, writable by its group or others (sticky or not), a
-    link or a kind the disk's entry() does not agree on, or whose owner it does not give, is
-    refused once, the folders under a link not judged again; tree_entry gives the root (inode 2)
-    and the inode's own kind;
-  - the image's kind: never judged without the builder's word, which must agree with the agentic
-    manifest on the disk; a standard root swapped whole to the agentic route (with or without the
-    manifest) is refused by the standard word; the agentic client is judged by its expected bytes,
-    so one replaced by `exit 0` or changed in any way is refused, and the agentic kind without
-    those bytes is refused;
-  - the agentic image's route is unchanged: ai's built-in default is its package's client,
-    which its installer puts there.
-No guest is started and nothing outside a scratch folder is written.
+"""Exercise the installed question wrappers and each profile's explicit action client.
+Run with python3 tests/way-image/action_route_test.py. All systemd calls are test doubles.
 """
 import os
 from pathlib import Path
@@ -167,19 +123,33 @@ def judged(folder, agentic, client=AGENTIC_CLIENT):
                           client if agentic is True else None)
 
 
+def standalone_demo(work):
+    """Run the normal entry installed by root.sh with a simulated service manager."""
+    text = (ROOT / 'image/debian/root.sh').read_text()
+    script, = re.findall(r"^    cat > /usr/local/bin/way-restart-demo <<'WRAPPER'\n(.*?)^WRAPPER$", text, re.M | re.S)
+    installed = work / 'way-restart-demo'
+    installed.write_text(script)
+    installed.chmod(0o755)
+    stand_ins(work / 'caller', 'fixture')
+    for user, unit in (('wayuser', 'way-image-restart.service'), ('seat2', 'way-seats-restart@seat2.service')):
+        code, calls = run_client(work, installed, (), user=user)
+        ok(code == 0 and calls == ['fixture start ' + unit], 'standalone demo requests the consent unit for ' + user)
+    code, calls = run_client(work, installed, (), rc=1)
+    ok(code == 1 and len(calls) == 1, 'standalone demo preserves a declined restart status')
+
+
 def wrapper_lines():
     """root.sh's lines from ai's wrapper to its route, each machine path moved under $R."""
     text = (ROOT / 'image/debian/root.sh').read_text()
     found = re.search(r'^    for name in wayllm-broker way-askd ai; do\n.*?^    if \[ ! -d agentic \]; then\n.*?^    fi\n'
                       r'^    cat > /usr/lib/way-desktop/ask <<.*?^    chmod 755 /usr/lib/way-desktop/ask\n',
                       text, re.M | re.S)
-    ok(found, "root.sh writes ai's wrapper, then its route, then the desktop's Ask entry")
+    ok(found, "root.sh writes the question wrapper, then its explicit action client, then the desktop's Ask entry")
     lines = found[0]
     for old, new, count in (('> "/usr/local/bin/$name"', '> "$R/usr/local/bin/$name"', 1),
                             ('chmod 755 "/usr/local/bin/$name"', 'chmod 755 "$R/usr/local/bin/$name"', 1),
                             ('guest/way-action /usr/lib/way-image/way-action',
                              'guest/way-action "$R/usr/lib/way-image/way-action"', 1),
-                            ("cat > /usr/local/bin/ai <<'WRAPPER'", "cat > \"$R/usr/local/bin/ai\" <<'WRAPPER'", 1),
                             ("cat > /usr/lib/way-desktop/ask <<'WRAPPER'",
                              "cat > \"$R/usr/lib/way-desktop/ask\" <<'WRAPPER'", 1),
                             ('chmod 755 /usr/lib/way-desktop/ask', 'chmod 755 "$R/usr/lib/way-desktop/ask"', 1)):
@@ -197,7 +167,7 @@ def made_root(work, name, lines, agentic):
     for folder in ('usr/local/bin', 'usr/lib/way-image', 'usr/lib/way-desktop'):
         (target / folder).mkdir(parents=True)
     if agentic:
-        # The agentic package's client at ai's default, as its installer puts it there
+        # The agentic package's client at its explicit path, as its installer puts it there
         # (services/agentic/install-guest.sh: install -m 755).
         (target / 'usr/lib/way-agentic').mkdir(parents=True)
         shutil.copyfile(ROOT / 'services/agentic/way-action', target / route.AGENTIC_ACTION)
@@ -217,13 +187,13 @@ def root_cases(work):
     os.umask(0o022)
     lines = wrapper_lines()
     standard = made_root(work, 'standard', lines, agentic=False)
-    ok((standard / route.AI_WRAPPER).read_bytes() == route.STANDARD_WRAPPER,
+    ok((standard / route.AI_WRAPPER).read_bytes() == route.QUESTION_WRAPPER,
        "root.sh writes the standard wrapper R1 requires, byte for byte")
     ok((standard / route.ASK_WRAPPER).read_bytes() == route.ASK, "root.sh writes the Ask entry R1 requires")
     ok(judged(standard, False) == [], 'R1 passes the standard root as root.sh makes it', judged(standard, False))
     ok(os.access(standard / route.BASE_ACTION, os.X_OK), 'the base client is installed executable')
     agentic = made_root(work, 'agentic', lines, agentic=True)
-    ok((agentic / route.AI_WRAPPER).read_bytes() == route.AGENTIC_WRAPPER,
+    ok((agentic / route.AI_WRAPPER).read_bytes() == route.QUESTION_WRAPPER,
        "root.sh writes the agentic wrapper R1 requires, byte for byte")
     ok(judged(agentic, True) == [], 'R1 passes the agentic root as root.sh makes it', judged(agentic, True))
     ok(not (agentic / route.BASE_ACTION).exists() and b'WAY_ACTION_CLIENT' not in
@@ -240,12 +210,11 @@ def root_cases(work):
     shutil.rmtree(before / 'usr/lib/way-agentic')
     (before / route.AGENTIC_RECORD).unlink()
     failures = judged(before, agentic=False)
-    ok(any("ai's wrapper names the base action client" in failure for failure in failures) and
-       any(f'/{route.BASE_ACTION}: missing' in failure for failure in failures),
+    ok(any(f'/{route.BASE_ACTION}: missing' in failure for failure in failures),
        'R1 refuses the standard root without the base client (the preview a reader saw fail)', failures)
-    ok(any(f'/{route.AI_WRAPPER}: not the project' in failure for failure in judged(standard, agentic=True)),
+    ok(any(f'/{route.AGENTIC_RECORD}: missing' in failure for failure in judged(standard, agentic=True)),
        'R1 refuses the standard root checked as the agentic image')
-    ok(any(f'/{route.AI_WRAPPER}: not the project' in failure for failure in judged(agentic, agentic=False)),
+    ok(any(f'/{route.AGENTIC_RECORD}: on an image' in failure for failure in judged(agentic, agentic=False)),
        'R1 refuses the agentic root checked as a standard image')
     bypass_cases(work, standard, agentic)
     owner_cases(standard, agentic)
@@ -274,25 +243,25 @@ def bypass_cases(work, standard, agentic):
     planted alone in a root root.sh made: refused by R1 by the root's own kind."""
     head = b'#!/bin/sh\nexport WAY_RUNTIME_DIR=${WAY_RUNTIME_DIR:-/run/way-ask}\n'
     run = b'exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"\n'
-    named = head + route.BASE_ACTION_LINE
-    ok(route.STANDARD_WRAPPER == named + run and route.AGENTIC_WRAPPER == head + run,
+    named = head + b'export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action\n'
+    ok(route.QUESTION_WRAPPER == head + run,
        "this test's pieces are the wrappers R1 requires")
     standard_wrappers = {
-        'names the client, then exec /bin/true': named + b'exec /bin/true\n',
-        'names the client, then exec /bin/true "$@"': named + b'exec /bin/true "$@"\n',
-        'exits before it runs ai': named + b'exit 0\n' + run,
-        'a line before ai': named + b'true\n' + run,
-        'a line after ai': named + run + b'exit 0\n',
-        'runs ai without the launcher': named + b'exec /opt/way-ask/bin/ai "$@"\n',
-        'runs ai with fixed arguments': named + run.replace(b'"$@"', b'restart way-w1-harmless'),
-        'runs another launcher mode': named + run.replace(b' ordinary ', b' trusted '),
-        'overrides the client for ai': named + b'WAY_ACTION_CLIENT=/bin/true ' + run,
+        'execs /bin/true': head + b'exec /bin/true\n',
+        'execs /bin/true with the caller arguments': head + b'exec /bin/true "$@"\n',
+        'exits before it runs ai': head + b'exit 0\n' + run,
+        'a line before ai': head + b'true\n' + run,
+        'a line after ai': head + run + b'exit 0\n',
+        'runs ai without the launcher': head + b'exec /opt/way-ask/bin/ai "$@"\n',
+        'runs ai with fixed arguments': head + run.replace(b'"$@"', b'restart way-w1-harmless'),
+        'runs another launcher mode': head + run.replace(b' ordinary ', b' trusted '),
+        'overrides the client for ai': head + b'WAY_ACTION_CLIENT=/bin/true ' + run,
         'names /bin/true as the client': head + b'export WAY_ACTION_CLIENT=/bin/true\n' + run,
-        'names the client twice': named + route.BASE_ACTION_LINE + run,
-        'names the client after ai': head + run + route.BASE_ACTION_LINE,
-        'CRLF line ends': route.STANDARD_WRAPPER.replace(b'\n', b'\r\n'),
-        'no final newline': route.STANDARD_WRAPPER[:-1],
-        'the agentic wrapper and /bin/true': head + b'exec /bin/true\n',
+        'names the retired client twice': named + b'export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action\n' + run,
+        'names the client after ai': head + run + b'export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action\n',
+        'CRLF line ends': route.QUESTION_WRAPPER.replace(b'\n', b'\r\n'),
+        'no final newline': route.QUESTION_WRAPPER[:-1],
+        'restores the retired base action override': named + run,
         'empty': b'',
     }
     for index, (name, data) in enumerate(standard_wrappers.items()):
@@ -303,7 +272,7 @@ def bypass_cases(work, standard, agentic):
     agentic_wrappers = {
         'exec /bin/true': head + b'exec /bin/true\n',
         'overrides the client': head + b'WAY_ACTION_CLIENT=/bin/true ' + run,
-        'names the base client': route.STANDARD_WRAPPER,
+        'names the base client': named + run,
         'a line before ai': head + b'true\n' + run,
     }
     for index, (name, data) in enumerate(agentic_wrappers.items()):
@@ -392,7 +361,7 @@ def folder_cases(work, standard, agentic):
     neither its group nor others may write; refused once each, never a pass when not known."""
     def read(folder):
         return lambda path: (folder / path).read_bytes()
-    folder_note = " (a folder on the way to ai's restart route)"
+    folder_note = " (a folder on the way to the question and action clients)"
     for root, word, client, other in ((standard, False, 'usr/lib/way-image', 'usr/lib/way-agentic'),
                                       (agentic, True, 'usr/lib/way-agentic', 'usr/lib/way-image')):
         bytes_ = AGENTIC_CLIENT if word else None
@@ -523,7 +492,7 @@ def kind_cases(work, standard, agentic):
     # agentic manifest. The builder's word (standard) refuses each.
     def swap(with_record):
         def change(root):
-            write(route.AI_WRAPPER, route.AGENTIC_WRAPPER)(root)
+            write(route.AI_WRAPPER, route.QUESTION_WRAPPER)(root)
             (root / route.BASE_ACTION).unlink()
             (root / 'usr/lib/way-agentic').mkdir(parents=True)
             write(route.AGENTIC_ACTION, AGENTIC_CLIENT)(root)
@@ -534,8 +503,7 @@ def kind_cases(work, standard, agentic):
     for with_record in (False, True):
         root = planted(work, f'k-swap{int(with_record)}', standard, swap(with_record))
         failures = judged(root, False)
-        ok(any(f"/{route.AI_WRAPPER}: not the project's bytes" in failure for failure in failures)
-           and any(f'/{route.BASE_ACTION}: missing' in failure for failure in failures)
+        ok(any(f'/{route.BASE_ACTION}: missing' in failure for failure in failures)
            and (not with_record or any(f'/{route.AGENTIC_RECORD}: on an image that is not the agentic one'
                                        in failure for failure in failures)),
            f'refused: a standard image swapped to the agentic route (manifest: {with_record})', failures)
@@ -557,11 +525,11 @@ def kind_cases(work, standard, agentic):
 
 def agentic_route_case():
     ai = (ROOT / 'services/ask/ai.c').read_text()
-    ok(ai.count('if (!client) client = "/usr/lib/way-agentic/way-action";') == 1,
-       "ai's built-in default is still the agentic package's client")
+    ok('WAY_ACTION_CLIENT' not in ai and 'service.restart' not in ai,
+       'free-form questions do not invoke an action client')
     installer = (ROOT / 'services/agentic/install-guest.sh').read_text()
     ok('install -m 755 "$base/way-action" /usr/lib/way-agentic/' in installer,
-       "the agentic package still installs its client at ai's default")
+       "the agentic package still installs its client at its explicit path")
     ok('way-image' not in (ROOT / 'services/agentic/way-action').read_text(),
        "the agentic package's client names nothing of the base route")
 
@@ -657,6 +625,8 @@ def main():
         work = Path(temporary)
         (work / 'client').mkdir()
         client_cases(work / 'client')
+        (work / 'demo').mkdir()
+        standalone_demo(work / 'demo')
         (work / 'root').mkdir()
         root_cases(work / 'root')
     agentic_route_case()

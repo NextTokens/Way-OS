@@ -197,23 +197,24 @@ try:
     initial = invocation_id(b.command('systemctl show way-w1-harmless -p InvocationID --value'))
     assert initial
 
-    # Existing Ask Bar check: ordinary ai client -> polkit bridge -> confined requester -> isolated card.
-    b.open_ask('01-ask-open')
-    b.type('restart way-w1-harmless\n')
-    assert wait_card(b, '01-action-card', timeout=20) is not None, 'Ask Bar consent card did not appear'
+    # The signed-in user explicitly starts the installed consent client in a terminal.
+    b.qmp.keys('ctrl', 'alt', 't')
+    b.wait_terminal(name='01-action-terminal')
+    b.type('/usr/lib/way-agentic/way-action action service.restart way-w1-harmless\n')
+    assert wait_card(b, '01-action-card', timeout=20) is not None, 'Explicit consent card did not appear'
     b.type('restart')
     b.wait_noun_armed('01-action-armed', 'restart')
     b.click_approve()
-    # The card closes and the Ask Bar is back with its notice; Esc closes it, as the image walk does.
     b.wait_screen('02-action-approved', lambda im: im.getpixel((10, 10)) != (21, 38, 56), timeout=20)
-    b.qmp.keys('esc')
-    b.wait_desktop('02-ask-closed')
+    b.wait_terminal(name='02-action-terminal')
+    b.type('exit\n')
+    b.wait_desktop('02-action-closed')
     result = b.wait_journal(
-        'way-agentic-restart', lambda data: 'outcome status=0' in data, 'Ask Bar approved restart', timeout=20
+        'way-agentic-restart', lambda data: 'outcome status=0' in data, 'Explicitly approved restart', timeout=20
     )
     assert 'outcome status=0' in result, result
-    after_ask = invocation_id(b.command('systemctl show way-w1-harmless -p InvocationID --value'))
-    assert after_ask and after_ask != initial
+    after_approval = invocation_id(b.command('systemctl show way-w1-harmless -p InvocationID --value'))
+    assert after_approval and after_approval != initial
     starts = b.wait_command(
         "journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'",
         lambda data: bool(re.search(r'^2$', data, re.M)),
@@ -455,7 +456,7 @@ try:
     assert 'VERIFIED' in audit_3 and 'dropped: 0 events' in audit_3, audit_3
     assert 'running' in b.command('systemctl is-system-running --wait')
     b.poweroff()
-    print('PASS installed Ask Bar exact action, system and user loop workers, device access table, isolated card (both kiosks live-checked), confined requester, TPM audit', flush=True)
+    print('PASS installed explicit restart action, system and user loop workers, device access table, isolated card (both kiosks live-checked), confined requester, TPM audit', flush=True)
 finally:
     b.close()
     disk.unlink(missing_ok=True)

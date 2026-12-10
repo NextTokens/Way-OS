@@ -28,7 +28,7 @@ def disk(work, files, root_owned=True):
     """A small ext4 disk populated only with the fixture's root files. mke2fs -d gives each file
     the owner of its source (this test's own account); as on a built image, every regular file is
     then set to root's (0:0), unless root_owned is False or the file is ('owner', uid, gid, mode,
-    data), whose owner it is set to. Likewise the folders on the way to ai's restart route
+    data), whose owner it is set to. Likewise the folders on the way to the question and action clients
     (action_route.FOLDERS, the root among them) that are real folders are set to 0755 and 0:0.
     An explicit ('folder', uid, gid, mode) sets those ext4 inode fields at any path."""
     source = work / 'source'
@@ -169,7 +169,7 @@ def built_preview(work):
             assert len(judge.failures) == len(set(judge.failures)), judge.failures
             # Such a preview predates ai's base route as well: its route findings (no action
             # client) are the route cases' subject, not this one's.
-            retired = {finding for finding in judge.failures if "shipment: ai's restart route: " not in finding}
+            retired = {finding for finding in judge.failures if "shipment: question and action clients: " not in finding}
             missing, extra = expected - retired, retired - expected
             assert not missing and not extra, f'missing {sorted(missing)}; extra {sorted(extra)}'
             print(f'built Debian preview (before the dialog left): exactly its {len(expected)} '
@@ -192,16 +192,16 @@ def route_cases(work, clean):
     assert agentic_client == (ROOT / 'services/agentic/way-action').read_bytes(), 'checkout differs from HEAD'
     record = {route.AGENTIC_RECORD: b'# the agentic package manifest\n'}
     agentic = {name: data for name, data in clean.items() if name != route.BASE_ACTION}
-    agentic[route.AI_WRAPPER] = ('mode', 0o755, route.AGENTIC_WRAPPER)
+    agentic[route.AI_WRAPPER] = ('mode', 0o755, route.QUESTION_WRAPPER)
     agentic[route.AGENTIC_ACTION] = ('mode', 0o755, agentic_client)
     agentic.update(record)
     expect_clear(judged(disk(work, agentic), work, agentic=True), "the agentic image's route")
-    head = route.AGENTIC_WRAPPER[:route.AGENTIC_WRAPPER.index(b'exec ')]
-    named = head + route.BASE_ACTION_LINE
-    run = route.AGENTIC_WRAPPER[len(head):]
+    head = route.QUESTION_WRAPPER[:route.QUESTION_WRAPPER.index(b'exec ')]
+    named = head + b'export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action\n'
+    run = route.QUESTION_WRAPPER[len(head):]
     executable = lambda data: ('mode', 0o755, data)
     swapped = {name: data for name, data in clean.items() if name != route.BASE_ACTION}
-    swapped[route.AI_WRAPPER] = executable(route.AGENTIC_WRAPPER)
+    swapped[route.AI_WRAPPER] = executable(route.QUESTION_WRAPPER)
     swapped[route.AGENTIC_ACTION] = executable(agentic_client)
     cases = [
         # (name, disk, change, the builder's word, path of the finding)
@@ -217,7 +217,7 @@ def route_cases(work, clean):
          {route.AI_WRAPPER: executable(head + b'exec /bin/true\n')}, True, route.AI_WRAPPER),
         ('the wrapper a link to ai', clean, {route.AI_WRAPPER: ('symlink', '/opt/way-ask/bin/ai')}, False,
          route.AI_WRAPPER),
-        ('the wrapper group-writable', clean, {route.AI_WRAPPER: ('mode', 0o775, route.STANDARD_WRAPPER)},
+        ('the wrapper group-writable', clean, {route.AI_WRAPPER: ('mode', 0o775, route.QUESTION_WRAPPER)},
          False, route.AI_WRAPPER),
         ('the base client changed', clean, {route.BASE_ACTION: executable(b'#!/bin/sh\nexec /bin/true\n')},
          False, route.BASE_ACTION),
@@ -239,29 +239,29 @@ def route_cases(work, clean):
          True, route.AGENTIC_ACTION),
         ('the agentic image without its manifest', {k: v for k, v in agentic.items() if k != route.AGENTIC_RECORD},
          {}, True, route.AGENTIC_RECORD),
-        ('a standard image swapped to the agentic wrapper and client', swapped, {}, False, route.AI_WRAPPER),
+        ('a standard image swapped to the agentic wrapper and client', swapped, {}, False, route.BASE_ACTION),
         ('a standard image swapped to the agentic route with its manifest', swapped, record, False,
          route.AGENTIC_RECORD),
         ('the agentic wrapper without its client (the preview a reader saw fail)',
          {name: data for name, data in clean.items() if name != route.BASE_ACTION},
-         {route.AI_WRAPPER: executable(route.AGENTIC_WRAPPER)}, False, route.AI_WRAPPER),
+         {route.AI_WRAPPER: executable(route.QUESTION_WRAPPER)}, False, route.BASE_ACTION),
         ('the standard image with no word for its kind', clean, {}, None, route.AI_WRAPPER),
         ('the agentic image with no word for its kind', agentic, {}, None, route.AI_WRAPPER),
     ]
     for name, base, change, word, path in cases:
         findings = judged(disk(work, dict(base, **change)), work, agentic=word)
-        assert any(f"ai's restart route: /{path}:" in finding for finding in findings), (name, findings)
+        assert any(f"question and action clients: /{path}:" in finding for finding in findings), (name, findings)
     missing = {name: data for name, data in clean.items() if name != route.AI_WRAPPER}
     findings = judged(disk(work, missing), work)
-    assert any(f"ai's restart route: /{route.AI_WRAPPER}: missing" in finding for finding in findings), findings
+    assert any(f"question and action clients: /{route.AI_WRAPPER}: missing" in finding for finding in findings), findings
     owned = owner_cases(work, clean, agentic)
     folders = folder_cases(work, clean, agentic)
-    print(f"shipguard: ai's restart route: standard and agentic pass, {len(cases) + 1 + owned + folders} "
+    print(f"shipguard: question and action clients: standard and agentic pass, {len(cases) + 1 + owned + folders} "
           'bypasses refused: PASS')
 
 
 def route_findings(files, work, word):
-    return [finding for finding in judged(disk(work, files), work, agentic=word) if "ai's restart route: " in finding]
+    return [finding for finding in judged(disk(work, files), work, agentic=word) if "question and action clients: " in finding]
 
 
 def folder_cases(work, clean, agentic):
@@ -285,8 +285,8 @@ def folder_cases(work, clean, agentic):
                    for plant in ((1000, 1000, 0o755), (0, 0, 0o777))]
         for folder, (uid, gid, mode) in plants:
             findings = route_findings(dict(base, **{folder: ('folder', uid, gid, mode)}), work, word)
-            wanted = (f"shipment: ai's restart route: /{folder}: owner {uid}:{gid}, not 0:0" if (uid, gid) != (0, 0)
-                      else f"shipment: ai's restart route: /{folder}: mode {mode:04o}, writable by its group or others")
+            wanted = (f"shipment: question and action clients: /{folder}: owner {uid}:{gid}, not 0:0" if (uid, gid) != (0, 0)
+                      else f"shipment: question and action clients: /{folder}: mode {mode:04o}, writable by its group or others")
             assert len(findings) == 1 and findings[0].startswith(wanted), (word, folder, uid, gid, oct(mode), findings)
             count += 1
         for folder in ('usr/local/sbin', other):
@@ -300,8 +300,8 @@ def folder_cases(work, clean, agentic):
             moved[folder] = ('symlink', real.rsplit('/', 1)[-1])
             findings = route_findings(moved, work, word)
             folder_findings = [finding for finding in findings if 'a folder on the way' in finding]
-            assert folder_findings == [f"shipment: ai's restart route: /{folder}: not a real folder (a folder on the "
-                                       "way to ai's restart route)"], (word, folder, findings)
+            assert folder_findings == [f"shipment: question and action clients: /{folder}: not a real folder (a folder on the "
+                                       "way to the question and action clients)"], (word, folder, findings)
             assert all(': missing (' in finding for finding in findings if finding not in folder_findings), findings
             count += 1
     return count
@@ -322,8 +322,8 @@ def owner_cases(work, clean, agentic):
                 data = base[name]
                 files = dict(base, **{name: ('owner', *owner, 0o755, data[-1] if isinstance(data, tuple) else data)})
                 findings = [finding for finding in judged(disk(work, files), work, agentic=word)
-                            if "ai's restart route: " in finding]
-                wanted = f"shipment: ai's restart route: /{name}: owner {owner[0]}:{owner[1]}, not 0:0"
+                            if "question and action clients: " in finding]
+                wanted = f"shipment: question and action clients: /{name}: owner {owner[0]}:{owner[1]}, not 0:0"
                 assert len(findings) == 1 and findings[0].startswith(wanted), (name, owner, word, findings)
                 count += 1
     if os.getuid() != 0:
@@ -331,7 +331,7 @@ def owner_cases(work, clean, agentic):
         for base, word, names in ((clean, False, standard_files), (agentic, True, agentic_files)):
             findings = judged(disk(work, base, root_owned=False), work, agentic=word)
             for name in names:
-                assert any(f"ai's restart route: /{name}: owner {account}, not 0:0" in finding
+                assert any(f"question and action clients: /{name}: owner {account}, not 0:0" in finding
                            for finding in findings), (name, word, findings)
             count += 1
     return count
@@ -374,7 +374,7 @@ def main():
                  'etc/polkit-1/rules.d/50-way-image.rules':
                      ('mode', 0o644, (ROOT / 'image/guest/50-way-image.rules').read_bytes()),
                  # ai's base route as root.sh writes it (image/packages/action_route.py).
-                 route.AI_WRAPPER: ('mode', 0o755, route.STANDARD_WRAPPER),
+                 route.AI_WRAPPER: ('mode', 0o755, route.QUESTION_WRAPPER),
                  route.ASK_WRAPPER: ('mode', 0o755, route.ASK),
                  route.BASE_ACTION: ('mode', 0o755, route.base_client())}
         expect_clear(judged(disk(work, clean), work), 'labelled restart demonstration')

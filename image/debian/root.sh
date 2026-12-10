@@ -78,19 +78,9 @@ exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/$name "\$@"
 WRAPPER
         chmod 755 "/usr/local/bin/$name"
     done
-    # ai's one exact request (services/ask/ai.c) goes to an action client, one per image, never
-    # a fallback: the agentic image's own (/usr/lib/way-agentic/way-action, ai's built-in
-    # default, installed by its package: the payload's agentic/ folder) or, on every other
-    # image, the base client, which ai's wrapper names. The wrapper is written whole, as the
-    # image check (rule R1, image/packages/action_route.py) requires it byte for byte.
+    # The explicit restart client is provided by the agentic package on that image.
     if [ ! -d agentic ]; then
         install -m 755 guest/way-action /usr/lib/way-image/way-action
-        cat > /usr/local/bin/ai <<'WRAPPER'
-#!/bin/sh
-export WAY_RUNTIME_DIR=${WAY_RUNTIME_DIR:-/run/way-ask}
-export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action
-exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"
-WRAPPER
     fi
     cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 #!/bin/sh

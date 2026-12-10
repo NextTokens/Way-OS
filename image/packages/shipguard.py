@@ -175,7 +175,7 @@ MODAL_DIALOG = re.compile(_WORD % rb'ModalDialog')
 # confined to its source-list line, whose digest changes with each build.
 PRODUCT_MARKERS = {
     'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js':
-        ('AI MOCK UI provenance styling', '718c3c3c4d0252216204260e61d00d6ecc875cac1d86cb7c3569547955bb05e5',
+        ('AI MOCK UI provenance styling', 'dc4f2412c0a8de97ed6efb9fa4000ba650896788b8aac5dc29611e493042b851',
          (b'AI MOCK',)),
     'usr/share/mime/magic':
         ('MIME database PEM signature text', 'e748a2a8516f1ef90fe17a29de24fbb227dd87a0d6609eea9222e2bc0d19d636',
@@ -510,14 +510,19 @@ def walk_artifacts(source=None):
             not all((ROOT / 'image/guest' / name).is_file()
                     for name in ('way-image-restart.service', 'way-seats-restart@.service')):
         raise ValueError('the labelled restart demonstration is no longer the product source')
-    # ai's base route as root.sh writes it: the client installed with mode 0755 and the whole
-    # standard wrapper, byte for byte action_route's (no edit of the loop's wrapper); the finished
-    # disk is judged by the same module (findings, and the image check's rule R1).
-    route = ("        install -m 755 guest/way-action /usr/lib/way-image/way-action\n"
-             "        cat > /usr/local/bin/ai <<'WRAPPER'\n"
-             + action_route.STANDARD_WRAPPER.decode() + 'WRAPPER\n')
-    if product.count(route) != 1 or not action_route.BASE_ACTION_SOURCE.is_file():
-        raise ValueError("ai's base action client is no longer the product source")
+    # Verify the exact sources installed by both profiles before inspecting the finished disk.
+    # The ordinary launcher template escapes literal dollars in its unquoted heredoc.
+    # Compare that template to the runtime bytes judged independently by the image check.
+    template = action_route.QUESTION_WRAPPER.decode('ascii').replace('$', r'\$').replace(
+        '/opt/way-ask/bin/ai ', '/opt/way-ask/bin/$name ')
+    wrapper = ('    for name in wayllm-broker way-askd ai; do\n'
+               '        cat > "/usr/local/bin/$name" <<WRAPPER\n' + template +
+               'WRAPPER\n        chmod 755 "/usr/local/bin/$name"\n    done\n')
+    if (product.count(wrapper) != 1 or
+            product.count('    if [ ! -d agentic ]; then\n'
+                          '        install -m 755 guest/way-action /usr/lib/way-image/way-action\n'
+                          '    fi\n') != 1 or not action_route.BASE_ACTION_SOURCE.is_file()):
+        raise ValueError('the question wrapper or explicit base action client changed')
     return frozenset(paths), frozenset(sources)
 
 
@@ -1060,13 +1065,13 @@ def findings(tree, source=None, key_source=None, owned=None, route_kind=None):
         except ValueError as error:
             found.append(str(error))
     found.extend(_settings_findings(tree, system))
-    # The root file system (a boot partition holds no usr/): ai's exact restart request has its
+    # The root file system (a boot partition holds no usr/): the question and explicit action clients have their
     # image's one route (action_route.py), by the kind and agentic client bytes the image check
     # gives; never by the wrapper being judged.
     if _lookup(system, 'usr') is not None:
         entry = action_route.tree_entry(system, _lookup)
         agentic, client = route_kind if route_kind is not None else (None, None)
-        found.extend(f'ai\'s restart route: {problem}' for problem in action_route.findings(
+        found.extend(f'question and action clients: {problem}' for problem in action_route.findings(
             entry, lambda path: system.read(system.inode(_lookup(system, path)[0])), agentic, client))
     for path in sorted(tree.files):
         mine = path not in owned

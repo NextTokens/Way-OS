@@ -26,7 +26,7 @@ install -d -m 755 /usr/lib/way-auditlog
 install -m 755 /way/payload/agentic/way-auditlog /usr/lib/way-auditlog/
 systemd-sysusers /way/payload/agentic/way-auditlog.sysusers
 cp /way/payload/agentic/way-auditlog.service /run/systemd/system/
-export WAY_RUNTIME_DIR=/run/way-w1 WAY_ACTION_CLIENT=/usr/lib/way-agentic/way-agentic
+export WAY_RUNTIME_DIR=/run/way-w1
 ag=/usr/lib/way-agentic/way-agentic
 ai=/usr/lib/way-w1/ai
 # Root-originated runbooks must also wait for this nominated card.
@@ -79,14 +79,14 @@ wait_card() {
   n=$((n+1)); [ "$n" -lt 150 ] || fail "missing card $1"; sleep .1
  done
 }
-"$ai" restart way-w1-harmless >"$WAY_RESULTS/action.log" 2>&1 &
+"$ag" action service.restart way-w1-harmless >"$WAY_RESULTS/action.log" 2>&1 &
 client=$!; pids="$client $pids"
 wait_card 1
 [ "$(wc -l </run/way-agentic-starts)" = 1 ] || fail 'action before approval'
 sleep .8; printf 'approve restart\n' >&3
 wait "$client" || { cat "$WAY_RESULTS/action.log"; fail action; }
 n=0; until [ "$(wc -l </run/way-agentic-starts)" = 2 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'restart count'; sleep .1; done
-echo 'WAY-AGENTIC PASS ai exact action; real card; root requester; one systemd restart'
+echo 'WAY-AGENTIC PASS explicit action; real card; root requester; one systemd restart'
 "$ag" loop /etc/way-agentic >"$WAY_RESULTS/loop.log" 2>&1 &
 loop=$!; pids="$loop $pids"
 n=0; while [ ! -S /run/way-w1/way-events.sock ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail loop; sleep .1; done

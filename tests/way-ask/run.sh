@@ -145,6 +145,11 @@ for variant in $builds; do
     [ "$san" = 0 ] || product=product-san
     toolroot_python --site "$root/tests/way-ask/modes.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/$variant/modes"
+    if [ "$variant" = plain ]; then
+        toolroot_python "$root/tests/way-assist/test.py"
+        toolroot_python --site "$root/tests/way-ask/modes.py" "$out/$product/bin" \
+            "$work/way-ai-setup-test" "$work/$variant/provider-routing" --provider-routing
+    fi
     runtimes=
     [ "$san" = 0 ] || runtimes=$san_runtimes
     WAY_ASK_SAN_RUNTIMES=$runtimes toolroot_python "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \

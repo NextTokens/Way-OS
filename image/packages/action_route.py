@@ -1,19 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The route of ai's one exact request (`ai restart way-w1-harmless`) as an image must carry it.
-
-ai (services/ask/ai.c) execs an action client with three fixed arguments: the client named by
-WAY_ACTION_CLIENT, else its built-in default, the agentic package's client. Each image has one
-route and no fallback:
-
-  - every image but the agentic one: ai's wrapper (/usr/local/bin/ai) is STANDARD_WRAPPER, which
-    names the base client (image/guest/way-action, its tracked bytes) and then runs ai through
-    the ordinary launcher;
-  - the agentic image: the wrapper is AGENTIC_WRAPPER, which names no client (ai's default, the
-    agentic package's client, is the route), and the base client is not on the disk.
-
-The wrapper is judged by its whole bytes, never by a line in it: a wrapper that names the client
-and then runs anything but ai (`exec /bin/true`, another program, an extra line, another argument
-vector) is not either wrapper and is refused. The launcher and ai are held programs (rule P of
+"""Verify the question wrappers and each image's separately invoked action client.
+All images install the same ai wrapper, which passes every argument to the ordinary native ai.
+The desktop Ask wrapper also preserves all arguments. The base restart client is installed
+on standard and Secure Boot images. The agentic package supplies its own explicit client.
+The launcher and ai are held programs (rule P of
 image/packages/check.py, image/programs.policy); the client runs systemctl and id from Debian's
 packages, whose bytes are checked against their packages' records. The desktop's Ask entry
 (/usr/lib/way-desktop/ask) is judged by its whole bytes too, as it runs ai's wrapper. Each of
@@ -77,12 +67,8 @@ def _folders(paths):
                 found.append(folder)
     return tuple(found)
 
-_HEAD = b'#!/bin/sh\nexport WAY_RUNTIME_DIR=${WAY_RUNTIME_DIR:-/run/way-ask}\n'
-_RUN = b'exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"\n'
-BASE_ACTION_LINE = b'export WAY_ACTION_CLIENT=/' + BASE_ACTION.encode() + b'\n'
-# image/debian/root.sh writes both: the loop of the three Ask wrappers, then (not agentic) this one.
-AGENTIC_WRAPPER = _HEAD + _RUN
-STANDARD_WRAPPER = _HEAD + BASE_ACTION_LINE + _RUN
+QUESTION_WRAPPER = (b'#!/bin/sh\nexport WAY_RUNTIME_DIR=${WAY_RUNTIME_DIR:-/run/way-ask}\n'
+                    b'exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"\n')
 ASK = b'#!/bin/sh\nexec /usr/local/bin/ai "$@"\n'
 # The folders on the way to each route file of either image, and PATH's folder ahead of the
 # wrapper's: the root first, each once.
@@ -140,19 +126,19 @@ def folder_findings(entry):
             continue
         kind, mode = found[:2]
         if kind != stat.S_IFDIR:
-            problems.append(f'{shown}: not a real folder (a folder on the way to ai\'s restart route)')
+            problems.append(f'{shown}: not a real folder (a folder on the way to the question and action clients)')
             broken.append(folder)
             continue
         if mode & FOLDER_WRITE:
             problems.append(f'{shown}: mode {mode:04o}, writable by its group or others (a folder on the way '
-                            'to ai\'s restart route)')
+                            'to the question and action clients)')
         owner = _owner(found)
         if owner is None:
             problems.append(f'{shown}: owner not known, not judged as {OWNER[0]}:{OWNER[1]} (a folder on the way '
-                            'to ai\'s restart route)')
+                            'to the question and action clients)')
         elif owner != OWNER:
             problems.append(f'{shown}: owner {owner[0]}:{owner[1]}, not {OWNER[0]}:{OWNER[1]} (a folder on the way '
-                            'to ai\'s restart route)')
+                            'to the question and action clients)')
     return problems
 
 
@@ -160,8 +146,8 @@ def findings(entry, read, agentic, agentic_client=None):
     """The route's findings. agentic: True or False, the builder's word (never inferred from the
     disk); agentic_client: on the agentic image, the bytes its package's client must have."""
     if agentic is not True and agentic is not False:
-        return [f'/{AI_WRAPPER}: the image\'s kind is not given (the builder\'s word): the route of '
-                'ai\'s exact restart request is not judged']
+        return [f'/{AI_WRAPPER}: the image\'s kind is not given (the builder\'s word): '
+                'the question and action clients cannot be judged']
     problems = []
     record = entry(AGENTIC_RECORD)
     if agentic and record is None:
@@ -173,21 +159,18 @@ def findings(entry, read, agentic, agentic_client=None):
         if entry(path) is not None:
             problems.append(f'/{path}: an `ai` ahead of /{AI_WRAPPER} in PATH')
     problems += _file(entry, read, ASK_WRAPPER, ASK, 'the desktop\'s Ask entry runs ai\'s wrapper')
+    problems += _file(entry, read, AI_WRAPPER, QUESTION_WRAPPER, 'the ordinary question wrapper')
     if agentic:
-        problems += _file(entry, read, AI_WRAPPER, AGENTIC_WRAPPER,
-                          'ai\'s wrapper on the agentic image names no client: ai\'s default is its route')
         if entry(BASE_ACTION) is not None:
             problems.append(f'/{BASE_ACTION}: the base action client on the agentic image')
         if not isinstance(agentic_client, bytes):
             problems.append(f'/{AGENTIC_ACTION}: no expected bytes for the agentic package\'s client: '
                             'it is not judged')
         problems += _file(entry, read, AGENTIC_ACTION, agentic_client if isinstance(agentic_client, bytes) else None,
-                          'the agentic package\'s client, ai\'s default, its one route')
+                          'the agentic package\'s explicit action client')
     else:
-        problems += _file(entry, read, AI_WRAPPER, STANDARD_WRAPPER,
-                          'ai\'s wrapper names the base action client, then runs ai')
         problems += _file(entry, read, BASE_ACTION, base_client(),
-                          'the base action client: ai\'s exact restart request has no other route')
+                          'the base image\'s explicit action client')
     return problems
 
 

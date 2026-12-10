@@ -12,7 +12,7 @@ for f in (root/'services/agentic/examples').iterdir(): shutil.copyfile(f,conf/f.
 build=pathlib.Path(os.environ.get('WL_AGENTIC_TEST_OUT', root/'local/build/way-agentic'))
 agent=build/variant/'bin/way-agentic'; gate=build/'gate'/variant; ask=build/'ask'/variant/'bin'
 # Every child runs with work as its cwd; the socket name stays short in a long checkout.
-env={**os.environ,'WAY_RUNTIME_DIR':'/proc/self/cwd','WAY_ACTION_CLIENT':str(agent),
+env={**os.environ,'WAY_RUNTIME_DIR':'/proc/self/cwd',
      'WAY_AGENTIC_STATE_DIR':str(state),
      'ASAN_OPTIONS':'detect_leaks=1:exitcode=97','UBSAN_OPTIONS':'halt_on_error=1:exitcode=97'}
 procs=[]; logs=[]; checks=0
@@ -75,8 +75,8 @@ try:
               (bool(answer) and 'AI not configured.' not in answer),
               ('hostile input must be classified before dispatch', repr(hostile), answer))
     check('prompt task=' not in text('prompt.log'),'hostile inputs raised no card')
-    ai=start('action',[ask/'ai','restart','way-w1-harmless'])
-    wait_for(lambda:'prompt task=' in text('prompt.log'),'exact action raises card')
+    ai=start('action',[agent,'action','service.restart','way-w1-harmless'])
+    wait_for(lambda:'prompt task=' in text('prompt.log'),'explicit action raises card')
     check(not (work/'restarts').exists(),'no effect before approval')
     time.sleep(.7);prompt.stdin.write(b'approve restart\n');prompt.stdin.flush()
     check(ai.wait(timeout=12)==0,text('action.log'));check(text('restarts').count('way-w1-harmless')==1,'one restart')

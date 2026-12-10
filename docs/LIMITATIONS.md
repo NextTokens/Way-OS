@@ -469,8 +469,9 @@ the login manager): their compromise is outside the threat model, by design.
 - **A working provider can give an inaccurate answer.** The owner reported live OpenAI
   replies in Ask Way and the CLI on one engineering VM. One explanation of the audit
   result was inaccurate. Provider replies carry `[AI MODEL/UNVALIDATED]`. Run
-  `way-audit-check` to read the verifier’s result. The updated broker labels its narrow
-  local OS and kernel answers `[AI LOCAL FACT]`. Product builds exclude the mock provider.
+  `way-audit-check` to read the verifier’s result. A claim about this guest needs output from an actual
+  measurement. A previous engineering build selected local facts by phrase and failed
+  the acceptance for model-selected tools. Product builds exclude the mock provider.
   *Roadmap:* goal 4. *Traced to:* [Test scope and proposed work](STATUS.md#what-the-live-provider-test-showed),
   [provider interface](interfaces/way-ask.md), [audit verifier](interfaces/way-auditlog.md).
 

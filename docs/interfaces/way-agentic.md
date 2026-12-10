@@ -8,8 +8,8 @@ ancestor of `main`; this unit added no kernel source or test code.
 
 The formats and rate-window design originate in WayOS `a581659e`,
 `userland/servers/wayloop/{loop,trigger}.c` and
-`userland/servers/wayagent/{runbook,tool,verb_handlers}.c`. The exact text grammar
-comes from WayOS2 `userland/ask/ask.c` on `userland/consent-unify`, commit
+`userland/servers/wayagent/{runbook,tool,verb_handlers}.c`. An earlier, now removed text grammar
+came from WayOS2 `userland/ask/ask.c` on `userland/consent-unify`, commit
 `ce2d61e8b2e4e63e6f941a1f1e9a41f5cbd03d0b`. New parsing and automation logic
 is Rust using only its standard library; `platform.c` adapts the existing C
 transport, audit and gate client. No dependency download is needed.

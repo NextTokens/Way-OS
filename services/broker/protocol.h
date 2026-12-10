@@ -19,12 +19,9 @@
 #define WAY_ASK_DECODE_MS 27000u
 #define WAYLLM_TEMPERATURE_Q8_MAX 256u
 #define WAY_ASK_BRIEF 1u
-#define WAY_ASK_COMMAND_REQUEST 2u
 #define WAY_ASK_CUT_LENGTH 1u
 #define WAY_ASK_MOCK 1u
 #define WAY_ASK_MODEL 2u
-#define WAY_ASK_LOCAL_FACT 3u
-#define WAY_ASK_COMMAND_READY 4u
 /* The original typed errors keep their numbers. Transport failures are refined. */
 enum {
     WAYLLM_OK = 0, WAYLLM_ERR_BAD_REQUEST = -1, WAYLLM_ERR_PROVIDER = -2,

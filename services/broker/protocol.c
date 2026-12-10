@@ -4,7 +4,6 @@
  * new: it takes no lines from wayllm_broker.h and uses that header's typed
  * errors only through protocol.h. */
 #include "protocol.h"
-#include "questions.h"
 #include "../compat/way_ipc.h"
 #include "../compat/way_proc.h"
 #include <errno.h>
@@ -23,10 +22,9 @@ int way_ask_valid(const way_ask_request *q, unsigned len)
     return len >= WAY_ASK_REQUEST_HEAD && q->version == WAY_ASK_VERSION &&
         q->type == WAY_ASK_INVOKE && q->prompt_len > 0 &&
         q->prompt_len <= WAY_ASK_PROMPT_MAX && len == WAY_ASK_REQUEST_HEAD + q->prompt_len &&
-        q->temperature_q8 <= 256 && !(q->flags & ~(WAY_ASK_BRIEF | WAY_ASK_COMMAND_REQUEST)) &&
+        q->temperature_q8 <= 256 && !(q->flags & ~WAY_ASK_BRIEF) &&
         memchr(q->provider, 0, sizeof(q->provider)) &&
-        memchr(q->model, 0, sizeof(q->model)) && !memchr(q->prompt, 0, q->prompt_len) &&
-        (!(q->flags & WAY_ASK_COMMAND_REQUEST) || way_local_command(q) != WAY_CMD_NONE);
+        memchr(q->model, 0, sizeof(q->model)) && !memchr(q->prompt, 0, q->prompt_len);
 }
 int way_ask_response_valid(const way_ask_request *q, const way_ask_response *r, int len)
 {
@@ -37,12 +35,7 @@ int way_ask_response_valid(const way_ask_request *q, const way_ask_response *r, 
         memchr(r->provider, 0, sizeof(r->provider)) && memchr(r->model, 0, sizeof(r->model)) &&
         (r->status < 0 ? r->text_len == 0 && !r->flags && !r->provenance :
          r->status == 0 && r->text_len &&
-         ((q->flags & WAY_ASK_COMMAND_REQUEST) ?
-          (r->provenance == WAY_ASK_COMMAND_READY && !r->flags && !r->provider[0] &&
-           !r->model[0] && !r->error[0] && r->text_len == 1 && r->text[0] == '1') :
-          (r->provenance == WAY_ASK_MOCK || r->provenance == WAY_ASK_MODEL ||
-          (r->provenance == WAY_ASK_LOCAL_FACT && !q->provider[0] && !q->model[0] &&
-           !r->provider[0] && !r->model[0]))));
+         (r->provenance == WAY_ASK_MOCK || r->provenance == WAY_ASK_MODEL));
 }
 int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_response *r, int attached)
 {

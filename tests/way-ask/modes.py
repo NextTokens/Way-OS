@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Product broker and setup against a local TLS test double; no provider account.
-After BIN SETUP WORK, pass --local-facts for focused ordinary-user coverage.
-Run --local-facts-fixture under unshare --user --map-root-user --mount --propagation private.
+Pass --provider-routing after BIN SETUP WORK for the free-form question contract.
 """
 import http.server
 import contextlib
@@ -11,7 +10,6 @@ import runpy
 import errno
 import json
 import os
-import platform
 from pathlib import Path
 import resource
 import select
@@ -24,7 +22,6 @@ import subprocess
 import sys
 import threading
 import time
-from unittest.mock import patch
 
 BIN, SETUP, WORK = map(lambda value: Path(value).resolve(), sys.argv[1:4])
 WORK.mkdir(mode=0o700, parents=True)
@@ -121,7 +118,7 @@ class StandIn(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         requests.append((self.headers.get('Authorization'), json.loads(body)))
-        answer = json.dumps({'choices': [{'message': {'content': 'Local stand-in answer.'}}]}).encode()
+        answer = json.dumps({'choices': [{'message': {'content': getattr(self.server, 'answer', 'Local stand-in answer.')}}]}).encode()
         self.send_response(200 if self.headers.get('Authorization') == 'Bearer ' + token else 401)
         self.send_header('Content-Length', str(len(answer)))
         self.end_headers()
@@ -210,7 +207,6 @@ def setup(operation, endpoint='', model='', key='', test_root=install,
 def blocked_validator(path):
     path.write_text('''#!/usr/bin/env python3
 import os
-import platform
 from pathlib import Path
 import time
 base = Path(__file__)
@@ -238,209 +234,61 @@ def broker(*extra):
                                   '--ca-file', str(WORK / 'ca.pem'), *extra])
 
 
-def check_local_facts(os_display=None):
-    if os_display is None:
-        release = platform.freedesktop_os_release()
-        path = Path('/etc/os-release')
-        if not path.exists():
-            path = Path('/usr/lib/os-release')
-        # Python fills in a generic PRETTY_NAME when the key is absent.
-        pretty_present = any(line.startswith('PRETTY_NAME=') for line in path.read_text().splitlines())
-        version = release.get('VERSION') or release.get('VERSION_ID')
-        os_display = (release['PRETTY_NAME'] if pretty_present else '') or ' '.join(
-            filter(None, [release['NAME'], version]))
-    os_line = '[AI LOCAL FACT] Operating system: '
-    kernel = '[AI LOCAL FACT] Running kernel: ' + platform.release()
-    both = [os_line + os_display, kernel]
-    examples = (
-        (('What', 'OS', 'and', 'kernel', 'am', 'I', 'running?'), both),
-        (('--', 'What is the OS and Kernel version of this VM?'), both),
-        (('--', 'What OS am I running'), [os_line + os_display]),
-        (('--', 'What OS is this VM running?'), [os_line + os_display]),
-        (('--', ' Which   OS  am I  running ?? '), [os_line + os_display]),
-        (('--', "What's the OS?"), [os_line + os_display]),
-        (('--', 'What OS is running on this machine?'), [os_line + os_display]),
-        (('--', 'What OS and kernel is this VM running?'), both),
-        (('--', 'What OS and kernel is the VM running.'), both),
-        (('--', 'What OS and kernel version am I running?'), both),
-        (('--', 'What is my kernel version?'), [kernel]),
-        (('--', 'What is the kernel version of this VM?'), [kernel]),
-        (('--', 'What operating system am I running?'), [os_line + os_display]),
-        (('--', 'What is the OS running?'), [os_line + os_display]),
-        (('--', 'What is the OS running on this device?'), [os_line + os_display]),
-        (('--', 'What kernel am I running?'), [kernel]),
-        (('--', 'What is the kernel version?'), [kernel]),
-        (('--', '  WHAT KERNEL VERSION AM I RUNNING?  '), [kernel]),
-    )
-    before = len(requests)
-    for args, expected in examples:
-        result = ai(*args)
-        labelled = [line for line in result.stdout.decode().splitlines() if line.startswith('[AI ')]
-        prefix = '[AI LOCAL FACT] '
-        width = 79 - len(prefix)  # non-terminal ai output uses 80 columns, leaving the last free
-        wrapped = []
-        for line in expected:
-            value = line.removeprefix(prefix)
-            piece = ''
-            columns = 0
-            for char in value:
-                cells = 1 if char.isascii() else 2
-                if columns + cells > width:
-                    wrapped.append(prefix + piece)
-                    piece, columns = '', 0
-                piece += char
-                columns += cells
-            wrapped.append(prefix + piece)
-        check(result.returncode == 0 and labelled == wrapped, 'only requested local fields, labelled')
-    prompt = b'What kernel am I running?'
-    packet = struct.pack('<HHIQIIII16s48s', 3, 17, 7, 0, 32, 0, 0, len(prompt), b'', b'') + prompt
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-        sock.connect('/proc/self/cwd/wayllm-broker.sock')
-        sock.sendall(packet)
-        wire = sock.recv(4096)
-    header = struct.Struct('<HHIiIII16s48s64s')
-    version, kind, req_id, status, flags, provenance, length, provider, model, error = header.unpack_from(wire)
-    check((version, kind, req_id, status, flags, provenance) == (3, 17, 7, 0, 0, 3) and
-          not any(provider + model + error) and length == len(wire) - header.size and
-          wire[header.size:].decode() == kernel.removeprefix('[AI LOCAL FACT] '),
-          'wire response identifies local facts and contains no provider, model or extra fields')
-    check(len(requests) == before, 'local questions send zero provider requests')
+# Each request goes through the same native entry point as the installed desktop
+# wrapper. A successful answer is the text returned by this run's TLS provider.
+OLD_QUESTIONS = (
+    'What OS and kernel am I running?', 'Show CPU usage!', 'show mounted drives',
+    'why is my computer slow?', 'diagnose the sample service', 'restart way-w1-harmless',
+)
 
 
-def assistant_local_answer():
-    module = Path(__file__).resolve().parents[2] / 'image/guest/way_assist_facts.py'
-    answer = runpy.run_path(str(module))['local_answer']
-    answer.__globals__['AI'] = str(BIN / 'ai')
-    return answer
-
-
-def focused_facts():
+def provider_routing():
+    sentinel = WORK / 'action-called'
+    client = WORK / 'action-observer'
+    client.write_text('#!/bin/sh\ntouch action-called\n')
+    client.chmod(0o755)
+    os.environ['WAY_ACTION_CLIENT'] = str(client)
     start('way-askd', [])
     b = broker()
-    check_local_facts()
-    answer = assistant_local_answer()
-    before = len(requests)
-    os_only = answer('Please tell me which Linux distribution I am using.')
-    kernel_only = answer('What is the version of the running kernel?')
-    both = answer('Which distribution and kernel release is this machine running?')
-    check(os_only.startswith('[AI LOCAL FACT] Operating system: ') and 'Running kernel:' not in os_only
-          and kernel_only == '[AI LOCAL FACT] Running kernel: ' + platform.release()
-          and both == os_only + '\n' + kernel_only and len(requests) == before,
-          'interactive local questions compose only the requested observed OS and kernel fields')
-    for phrase in ('Upgrade my kernel', 'What is a kernel?', 'kernel',
-                   'Show my CPU usage and remove unused packages', 'What OS am I running? Ask the provider.',
-                   'List mounted drives on another server', 'Show my kernel and graphics driver version'):
-        check(answer(phrase) is None and len(requests) == before,
-              'ambiguous, remote or mixed request has no local execution or provider submission')
-    with patch.object(subprocess, 'run') as launch:
-        check(answer('Check my CPU usage and restart a service') is None and not launch.called,
-              'a mixed request starts no program')
-        launch.return_value = subprocess.CompletedProcess([], 0, b'[AI MODEL/UNVALIDATED] fixture\n')
-        check('unavailable' in answer('What kernel am I running?'), 'unexpected provenance is never displayed')
-        rows = [f'[AI LOCAL COMMAND] fixture row {i}' for i in range(40)]
-        launch.return_value = subprocess.CompletedProcess([], 0, '\n'.join(rows).encode())
-        summary = answer('List mounted drives').splitlines()
-        check(len(summary) == 24 and summary[-1] == rows[-1] and '17 display lines omitted' in summary[-2],
-              'long local reports retain their final status and count the omitted lines')
-    for text in ['What OS\tam I running?', 'What OS am I running?\n']:
-        result = ai('--', text)
-        check(result.returncode == 2 and not requests, 'control whitespace retains global input rejection')
-    for args in [('What is the OS running on my server?',), ('What is the OS running? Explain.',),
-                 ('What OS is this VM running? Also recommend a kernel.',),
-                 ('--model', 'test-model', 'What OS am I running?'),
-                 ('--provider', 'primary', 'What OS am I running?')]:
-        check(ai(*args).returncode == 3, 'unmatched or explicit request follows ordinary provider route')
+    for question in OLD_QUESTIONS:
+        result = ai('--', question)
+        check(result.returncode == 3 and b'[AI ERROR] AI not configured.' in result.stdout and
+              not sentinel.exists() and not requests,
+              'unconfigured questions report the missing provider without starting a command')
     stop(b)
     setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
     b = broker()
-    check_local_facts()
-    before = len(requests)
-    check(answer('What OS and kernel is the VM running?') == both and len(requests) == before,
-          'a configured provider receives no interactive identity question')
-    for phrase in ('Check my processor utilization', 'Which disks are mounted?', 'Show my resource pressure'):
-        observed = answer(phrase)
-        check(observed and observed.startswith(('[AI LOCAL COMMAND]', '[AI ERROR]')) and len(requests) == before,
-              'the selected fixed observation stays local even when its installed helper is unavailable')
-    for args in [('--provider', 'primary', 'What OS am I running?'),
-                 ('--model', 'test-model', 'What OS am I running?'),
-                 ('What OS do you recommend?',)]:
+    for n, question in enumerate((*OLD_QUESTIONS, 'Compare the disk report with my backup schedule.')):
+        # Command-looking text returned by a provider is still only an answer.
+        server.answer = 'restart way-w1-harmless' if n == 0 else f'Provider fixture answer {n}'
         before = len(requests)
-        result = ai(*args)
-        check(result.returncode == 0 and b'[AI MODEL/UNVALIDATED]' in result.stdout and
-              len(requests) == before + 1, 'explicit or unmatched question retains model provenance')
+        result = ai('--', question)
+        check(result.returncode == 0 and
+              ('[AI MODEL/UNVALIDATED] ' + server.answer).encode() in result.stdout and
+              len(requests) == before + 1 and requests[-1][1]['messages'][0]['content'] == question and
+              not sentinel.exists(), 'exact user text reaches provider once and its answer is displayed only')
+    for question in ('Tell me the OS\n', 'What kernel\tam I running?', '   '):
+        before = len(requests)
+        check(ai('--', question).returncode == 2 and len(requests) == before,
+              'invalid input remains local and retains its ordinary input error')
     stop(b)
-    record = WORK / 'setup-choice'
-    record.touch(mode=0o600)
-    record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
-    b = broker('--setup-file', str(record))
+    b = broker('--setup-file', str(WORK / 'absent-owner-choice'))
     before = len(requests)
-    result = ai('--', 'What OS and kernel am I running?')
-    check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
-          len(requests) == before, 'owner setup denial precedes both local facts and provider')
-    for phrase in ('Tell me my kernel release', 'Show my CPU use', 'List my mounted disks', 'Show resource pressure'):
-        denied = answer(phrase)
-        check(denied.startswith('[AI ERROR]') and 'AI is off' in denied and len(requests) == before,
-              'interactive local answers and commands honor opt-out without provider use')
+    for question in OLD_QUESTIONS:
+        result = ai('--', question)
+        check(result.returncode == 1 and b'AI is off' in result.stdout and len(requests) == before
+              and not sentinel.exists(), 'missing owner opt-in blocks the question before provider dispatch')
     stop(b)
-
-
-def fixture_facts():
-    # Invoke only in a private mount namespace owned by a mapped ordinary user.
-    # Only the test process tree sees the bind mount. The backing file is in WORK.
-    mapping = Path('/proc/self/uid_map').read_text().split()
-    if os.geteuid() != 0 or len(mapping) != 3 or mapping[0] != '0' or int(mapping[1]) == 0 or mapping[2] != '1':
-        raise RuntimeError('this fixture needs an ordinary user mapped to root in a private mount namespace')
-    source = WORK / 'synthetic-os-release'
-    source.write_text('NAME="Fixture OS"\nPRETTY_NAME="Fixture OS 2"\nEXTRA=omit-me\n')
-    subprocess.run(['mount', '--bind', str(source), '/etc/os-release'], check=True)
-    start('way-askd', [])
-    record = WORK / 'setup-choice'
-    record.touch(mode=0o600)
-    record.write_text('recorded=1\nai=enabled\nagents=disabled\n')
-    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
-    b = broker('--setup-file', str(record))
-    check_local_facts('Fixture OS 2')
-    for metadata, expected in [
-        ('NAME="Fixture OS"\nVERSION="3 (Example)"\nVERSION_ID=3\n', 'Fixture OS 3 (Example)'),
-        ('PRETTY_NAME=""\nNAME="Fixture OS"\nVERSION_ID=3\n', 'Fixture OS 3'),
-        ('NAME="Fixture OS"\n', 'Fixture OS'),
-        ('NAME=other\nPRETTY_NAME="Système 测试 2"   \r\n', 'Système 测试 2'),
-        ('PRETTY_NAME="Système\u202e2"\n', r'Système\u202e2'),
-    ]:
-        source.write_text(metadata, encoding='utf-8')
-        for prompt in ['What OS is this VM running?', 'What OS and kernel version am I running?']:
-            result = ai(prompt)
-            check(result.returncode == 0 and
-                  ('[AI LOCAL FACT] Operating system: ' + expected) in result.stdout.decode().splitlines()
-                  and not requests, 'consistent OS identity with UTF-8, safe presentation and local fallback')
-    for data in [b'VERSION=3\n', b'NAME="unfinished\n', b'PRETTY_NAME=Bad\xffName\n']:
-        source.write_bytes(data)
-        result = ai('What OS and kernel am I running?')
-        check(result.returncode == 1 and b'local operating system information unavailable' in result.stdout
-              and not requests, 'unavailable or malformed local identity never falls back to a provider')
-        check('local operating system information unavailable' in assistant_local_answer()('Check my distro')
-              and not requests, 'an unavailable interactive fact remains an explicit local error')
-    result = ai('What kernel am I running?')
-    check(result.returncode == 0 and b'[AI LOCAL FACT] Running kernel:' in result.stdout and not requests,
-          'kernel-only question is independent of OS release metadata')
-    source.write_text('NAME="' + 'X' * 100 + '"\n')
-    result = ai('--brief', 'What OS am I running?')
-    check(result.returncode == 1 and b'retry without --brief' in result.stdout and not requests,
-          'brief response never presents a partial identity as a local fact')
-    result = ai('--brief', 'What OS and kernel am I running?')
-    kernel_line = '[AI LOCAL FACT] Running kernel: ' + platform.release()
-    if len(kernel_line.removeprefix('[AI LOCAL FACT] ').encode()) <= 79:
-        check(result.returncode == 0 and b'[AI NOTICE] answer cut short' in result.stdout and
-              b'Operating system:' not in result.stdout and not requests,
-              'brief retains the complete kernel field when only that requested field fits')
-    else:
-        check(result.returncode == 1 and b'retry without --brief' in result.stdout and not requests,
-              'neither complete requested identity fits in brief view')
-    record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
-    result = ai('What OS am I running?')
-    check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and not requests,
-          'changing the same owner-controlled setup record revokes local answers')
-    stop(b)
+    # A bound, non-listening loopback socket reserves a genuinely offline endpoint.
+    with socket.socket() as offline:
+        offline.bind(('127.0.0.1', 0))
+        setup('replace', f'https://localhost:{offline.getsockname()[1]}/answer', 'test-model', token)
+        b = broker()
+        result = ai('--timeout-ms', '1500', '--', 'show mounted drives')
+        check(result.returncode == 1 and b'[AI ERROR]' in result.stdout and
+              b'AI not configured' not in result.stdout and b'[AI MODEL' not in result.stdout and
+              not sentinel.exists(), 'an unreachable configured provider reports a failed request')
+        stop(b)
 
 
 def command_checks():
@@ -449,63 +297,40 @@ def command_checks():
     check(os.geteuid() != 0 and
           'CapEff:\t0000000000000000' in Path('/proc/self/status').read_text(),
           'real local tools run under an ordinary user without ambient or effective privileges')
-    start('way-askd', [])
-    b = broker()
-    cpu = ai('Show', 'CPU', 'usage')
+    def observe(name, timeout=5000):
+        deadline = int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000) + timeout
+        return subprocess.run([str(helper), name, str(deadline), '80', 'full'],
+                              capture_output=True, timeout=7)
+
+    cpu = observe('cpu')
     check(cpu.returncode == 0 and b'Command: /usr/bin/vmstat -n -w -y 1 1' in cpu.stdout and
-          b'CPU executing:' in cpu.stdout and b'I/O wait' in cpu.stdout, 'terminal samples real interval CPU')
-    answer = assistant_local_answer()
-    check('CPU executing:' in answer('What is my processor utilization?') and
-          '[AI LOCAL COMMAND] Command: /usr/bin/lsblk' in answer('Could you list my mounted disks?') and
-          'pressure fixture' in answer('Check the system resource pressure') and not requests,
-          'interactive questions use the same ordinary-user CPU, block device and pressure observations')
-    check(ai('show CPU usage!').returncode == 0 and ai("what's my CPU usage?").returncode == 0,
-          'common CPU wording and terminal punctuation use local execution')
-    mounts = ai('--', 'show me my mounted drives')
+          b'CPU executing:' in cpu.stdout and b'I/O wait' in cpu.stdout, 'explicit helper samples real interval CPU')
+    mounts = observe('drives')
     check(mounts.returncode == 0 and b'Command: /usr/bin/lsblk' in mounts.stdout and
           (b'Mounted block devices:' in mounts.stdout or b'No mounted block devices' in mounts.stdout),
-          'desktop argv reaches actual block-device tool in the caller mount namespace')
-    diagnosed = ai('diagnose way-w1-harmless')
-    check(diagnosed.returncode == 0 and
-          b'[AI LOCAL COMMAND] Command: /usr/local/bin/way-diagnose way-w1-harmless' in diagnosed.stdout and
-          f'ordinary uid {os.getuid()}'.encode() in diagnosed.stdout,
-          'diagnostic bridge uses only the fixed service and inherits caller identity')
-    help_text = ai('--help')
-    check(help_text.returncode == 0 and b'show mounted drives' in help_text.stdout and not help_text.stderr,
-          'offline help gives a short local example')
-    for phrase in ('show resource pressure', 'why is my computer slow?'):
-        pressure = ai('--', phrase)
-        check(pressure.returncode == 0 and b'Command: /usr/local/bin/way-pressure' in pressure.stdout and
-              b'pressure fixture' in pressure.stdout, 'resource-pressure aliases invoke zero-argument local tool')
+          'explicit helper reads block devices in the caller mount namespace')
+    diagnosed = observe('diagnose')
+    check(diagnosed.returncode == 0 and f'ordinary uid {os.getuid()}'.encode() in diagnosed.stdout,
+          'explicit diagnostic runs with the caller identity')
+    pressure = observe('pressure')
+    check(pressure.returncode == 0 and b'pressure fixture' in pressure.stdout,
+          'explicit pressure observation shows the helper result')
     fixtures = WORK.parent / 'command-bin'
     marker = fixtures / 'diagnostic-size-fixture'
     marker.touch()
-    over = ai('diagnose the sample service')
+    over = observe('diagnose')
     marker.unlink()
     check(over.returncode == 1 and b'4096 bytes' in over.stdout and b'fixture row' not in over.stdout,
           'an over-limit diagnostic reports incomplete output instead of clipping text')
     marker = fixtures / 'pressure-empty-fixture'
     marker.touch()
-    missing = ai('why is my computer slow?')
+    missing = observe('pressure')
     marker.unlink()
     check(missing.returncode == 1 and b'[AI ERROR]' in missing.stdout and
           b'No usable pressure averages' in missing.stdout, 'missing pressure data preserves helper status')
-    timed = ai('--timeout-ms', '350', 'show CPU usage')
+    timed = observe('cpu', timeout=350)
     check(timed.returncode == 1 and b'[AI ERROR] One CPU sample takes one second' in timed.stdout,
           'an incomplete CPU interval reports timeout')
-    check(ai('show CPU usage and reboot').returncode == 3 and
-          ai('--provider', 'primary', 'show CPU usage').returncode == 3,
-          'extra prose and explicit provider retain the existing question route')
-    check(not requests, 'unconfigured local execution sends zero provider requests')
-    stop(b)
-    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
-    b = broker()
-    check(ai(' How  busy is my CPU ??').returncode == 0 and not requests,
-          'configured default provider receives none of the local question or observed output')
-    check(ai('--model', 'test-model', 'show CPU usage').returncode == 0 and len(requests) == 1,
-          'explicit model selection retains the existing provider behavior')
-    stop(b)
-
     # Pure, deterministic data fixtures avoid printing the tester's own mount names.
     cpu_lines, drive_lines = functions['cpu_lines'], functions['drive_lines']
     header = b'procs --cpu--\nid wa st us sy\n'
@@ -566,19 +391,21 @@ def command_checks():
         raise AssertionError('expected capture bound')
 
 
-def command_optout():
-    record = WORK / 'command-owner-setup'
+def provider_optout():
+    record = WORK / 'owner-setup'
     record.touch(mode=0o600)
     check(os.geteuid() == 0 and record.stat().st_uid == 0, 'setup record belongs to mapped owner')
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
     start('way-askd', [])
     record.write_text('recorded=1\nai=enabled\nagents=disabled\n')
     b = broker('--setup-file', str(record))
-    check(ai('show CPU usage').returncode == 0, 'same trusted record initially allows a local command')
+    check(ai('--', 'show CPU usage').returncode == 0 and len(requests) == 1,
+          'questions use the configured provider while automation is disabled')
     record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
-    for prompt in ('show CPU usage', 'show mounted drives', 'diagnose way-w1-harmless', 'show resource pressure'):
-        result = ai(prompt)
-        check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
-              b'[AI LOCAL COMMAND]' not in result.stdout and not requests, 'owner opts out before local execution')
+    for question in OLD_QUESTIONS:
+        result = ai('--', question)
+        check(result.returncode == 1 and b'AI is off' in result.stdout and len(requests) == 1,
+              'owner opt-out takes effect before dispatch to the configured provider')
     stop(b)
 
 
@@ -615,19 +442,15 @@ try:
         sys.exit(0)
     if sys.argv[4:] == ['--local-commands']:
         command_checks()
-        print(f'PASS interactive local commands: {checks} checks')
+        print(f'PASS explicit local diagnostics: {checks} checks')
         sys.exit(0)
-    if sys.argv[4:] == ['--local-commands-optout']:
-        command_optout()
-        print(f'PASS local command opt-out: {checks} checks')
+    if sys.argv[4:] == ['--provider-optout']:
+        provider_optout()
+        print(f'PASS free-form question opt-out: {checks} checks')
         sys.exit(0)
-    if sys.argv[4:] == ['--local-facts-fixture']:
-        fixture_facts()
-        print(f'PASS mapped-user source and setup fixtures: {checks} checks')
-        sys.exit(0)
-    if sys.argv[4:] == ['--local-facts']:
-        focused_facts()
-        print(f'PASS local facts: {checks} checks')
+    if sys.argv[4:] == ['--provider-routing']:
+        provider_routing()
+        print(f'PASS free-form question routing: {checks} checks')
         sys.exit(0)
     if sys.argv[4:] == ['--credential-lengths']:
         endpoint = f'https://localhost:{server.server_port}/answer'
@@ -850,7 +673,9 @@ try:
           'waiting removal completed after setup without resurrecting its key')
     b = broker()
     a = start('way-askd', [])
-    check_local_facts()
+    before = len(requests)
+    check(ai('--', 'What OS am I running?').returncode == 3 and len(requests) == before,
+          'an identity question with no provider reports not configured')
     result = ai('hello')
     check(result.returncode == 3 and b'[AI ERROR] AI not configured.' in result.stdout and
           not requests, 'no provider: CLI returns mode and sends no request')

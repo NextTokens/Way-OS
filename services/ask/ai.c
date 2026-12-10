@@ -3,8 +3,6 @@
  * Label/wait/wrap rules are retained; Unix argv and ioctl replace shell state.
  * Tabs and Unicode formatting controls are additionally shown as text. */
 #include "../broker/protocol.h"
-#include "../broker/questions.h"
-#include "action_route.h"
 #include "../compat/way_proc.h"
 #include <errno.h>
 #include <stdio.h>
@@ -12,6 +10,33 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+
+static int valid_question(const char *s, size_t n)
+{
+    if (!s || !n || n > 3072) return 0;
+    for (size_t i = 0; i < n;) {
+        unsigned char c = s[i++];
+        uint32_t cp = c, min = 0;
+        unsigned extra = 0;
+        if (c >= 0xc2 && c <= 0xdf) { cp = c & 31; min = 0x80; extra = 1; }
+        else if (c >= 0xe0 && c <= 0xef) { cp = c & 15; min = 0x800; extra = 2; }
+        else if (c >= 0xf0 && c <= 0xf4) { cp = c & 7; min = 0x10000; extra = 3; }
+        else if (c >= 0x80) return 0;
+        if (extra > n - i) return 0;
+        while (extra--) {
+            c = s[i++];
+            if ((c & 0xc0) != 0x80) return 0;
+            cp = (cp << 6) | (c & 63);
+        }
+        if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ||
+            cp < 32 || (cp >= 127 && cp <= 159) || cp == 0x061c ||
+            (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
+            (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff) return 0;
+    }
+    while (n && *s == ' ') { ++s; --n; }
+    while (n && s[n-1] == ' ') --n;
+    return n != 0;
+}
 
 static int number(const char *s, uint32_t *n)
 {
@@ -152,7 +177,7 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--help")) {
         fputs(usage_line, stdout);
-        puts("Local examples: show CPU usage | show mounted drives | show resource pressure | diagnose way-w1-harmless");
+        puts("Questions are sent to the configured AI provider. Use --assist to review proposed commands.");
         return 0;
     }
     way_ask_request q={.version=WAY_ASK_VERSION,.type=WAY_ASK_INVOKE,.req_id=(uint32_t)getpid(),.max_tokens=120};
@@ -184,24 +209,9 @@ int main(int argc, char **argv)
         memcpy(q.prompt+q.prompt_len,argv[i],n); q.prompt_len+=n;
     }
     if (!q.prompt_len) goto usage;
-    char service[21];
-    int route = way_action_route(q.prompt, q.prompt_len, service);
-    if (route < 0) {
+    if (!valid_question(q.prompt, q.prompt_len)) {
         fputs("[AI ERROR] invalid request text\n", stderr); return 2;
     }
-    if (route == 1) {
-        const char *client = getenv("WAY_ACTION_CLIENT");
-        if (!client) client = "/usr/lib/way-agentic/way-action";
-        if (client[0] != '/') {
-            fputs("[AI ERROR] action client must be an absolute path\n", stderr); return 2;
-        }
-        puts("[AI NOTICE] requesting service restart; display approval required");
-        fflush(stdout);
-        execl(client, client, "action", "service.restart", service, (char *)NULL);
-        fputs("[AI ERROR] action client unavailable\n", stderr); return 1;
-    }
-    enum way_local_command command = way_local_command(&q);
-    if (command != WAY_CMD_NONE) q.flags |= WAY_ASK_COMMAND_REQUEST;
     unsigned cols=columns();
     if (cols<strlen("[AI MODEL/UNVALIDATED] ")+13) {
         fputs("ai: this terminal is too narrow for an answer's label\n",stderr); return 1;
@@ -220,28 +230,8 @@ int main(int argc, char **argv)
         snprintf(line,sizeof(line),"status=%d: %s",r.status,why);
         emit("AI ERROR",line,strlen(line),cols); return 1;
     }
-    if (command != WAY_CMD_NONE) {
-        if (r.provenance != WAY_ASK_COMMAND_READY) {
-            fputs("[AI ERROR] local command acknowledgment unavailable\n", stdout); return 1;
-        }
-        static const char *const names[] = {
-            [WAY_CMD_CPU] = "cpu", [WAY_CMD_DRIVES] = "drives",
-            [WAY_CMD_DIAGNOSE] = "diagnose", [WAY_CMD_PRESSURE] = "pressure",
-        };
-        const char *name = names[command];
-        char deadline[32], width[16];
-        snprintf(deadline, sizeof(deadline), "%llu", (unsigned long long)q.deadline_ms);
-        snprintf(width, sizeof(width), "%u", cols);
-        fflush(stdout);
-        execl("/usr/local/lib/way/way-system-question", "way-system-question", name, deadline, width,
-              (q.flags & WAY_ASK_BRIEF) ? "brief" : "full", (char *)NULL);
-        fputs(errno == EACCES ? "[AI ERROR] local system command helper access denied\n" :
-              "[AI ERROR] local system command helper is unavailable\n", stdout);
-        return 1;
-    }
     const char *label;
     switch (r.provenance) {
-    case WAY_ASK_LOCAL_FACT: label = "AI LOCAL FACT"; break;
     case WAY_ASK_MODEL: label = "AI MODEL/UNVALIDATED"; break;
 #ifdef WAY_ASK_TEST_MOCK
     case WAY_ASK_MOCK: label = "AI MOCK"; break;

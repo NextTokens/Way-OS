@@ -63,7 +63,7 @@ FIXTURE
             mount --bind "$1/command-lib" /usr/local/lib
             mount --bind "$1/command-bin" /usr/local/bin
             mode=--local-commands
-            [ "$(id -u)" != 0 ] || mode=--local-commands-optout
+            [ "$(id -u)" != 0 ] || mode=--provider-optout
             exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
                 sh "$1/run-command-mode.sh" "$1" "$2" "$mode"
         ' sh "$work" "$out"
@@ -76,15 +76,15 @@ if [ "$builds" = sample-explanation ] || [ "$builds" = assist-bridge ]; then
         "$work/way-ai-setup-test" "$work/$builds" "--$builds"
     exit
 fi
-if [ "$builds" = local-facts ]; then
+if [ "$builds" = provider-routing ] || [ "$builds" = local-facts ]; then
     make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
     toolroot_python --site "$root/tests/way-ask/modes.py" "$out/product/bin" \
-        "$work/way-ai-setup-test" "$work/facts" --local-facts
+        "$work/way-ai-setup-test" "$work/questions" --provider-routing
     WL="$root" unshare --user --map-root-user --mount --propagation private sh -c '
         . "$WL/tools/toolroot-select.sh"
         toolroot_select && toolroot_python --site "$@"
     ' sh "$root/tests/way-ask/modes.py" "$out/product/bin" \
-        "$work/way-ai-setup-test" "$work/facts-source" --local-facts-fixture
+        "$work/way-ai-setup-test" "$work/optout" --provider-optout
     exit
 fi
 # The product builds compile as image/build.sh compiles them (they run only in a guest).

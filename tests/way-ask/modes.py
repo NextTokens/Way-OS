@@ -387,7 +387,9 @@ def command_checks():
     cpu = ai('Show', 'CPU', 'usage')
     check(cpu.returncode == 0 and b'Command: /usr/bin/vmstat -n -w -y 1 1' in cpu.stdout and
           b'CPU executing:' in cpu.stdout and b'I/O wait' in cpu.stdout, 'terminal samples real interval CPU')
-    mounts = ai('--', 'Which drives are mounted?')
+    check(ai('show CPU usage!').returncode == 0 and ai("what's my CPU usage?").returncode == 0,
+          'common CPU wording and terminal punctuation use local execution')
+    mounts = ai('--', 'show me my mounted drives')
     check(mounts.returncode == 0 and b'Command: /usr/bin/lsblk' in mounts.stdout and
           (b'Mounted block devices:' in mounts.stdout or b'No mounted block devices' in mounts.stdout),
           'desktop argv reaches actual block-device tool in the caller mount namespace')
@@ -396,8 +398,28 @@ def command_checks():
           b'[AI LOCAL COMMAND] Command: /usr/local/bin/way-diagnose way-w1-harmless' in diagnosed.stdout and
           f'ordinary uid {os.getuid()}'.encode() in diagnosed.stdout,
           'diagnostic bridge uses only the fixed service and inherits caller identity')
+    help_text = ai('--help')
+    check(help_text.returncode == 0 and b'show mounted drives' in help_text.stdout and not help_text.stderr,
+          'offline help gives a short local example')
+    for phrase in ('show resource pressure', 'why is my computer slow?'):
+        pressure = ai('--', phrase)
+        check(pressure.returncode == 0 and b'Command: /usr/local/bin/way-pressure' in pressure.stdout and
+              b'pressure fixture' in pressure.stdout, 'resource-pressure aliases invoke zero-argument local tool')
+    fixtures = WORK.parent / 'command-bin'
+    marker = fixtures / 'diagnostic-size-fixture'
+    marker.touch()
+    over = ai('diagnose the sample service')
+    marker.unlink()
+    check(over.returncode == 1 and b'4096 bytes' in over.stdout and b'fixture row' not in over.stdout,
+          'an over-limit diagnostic reports incomplete output instead of clipping text')
+    marker = fixtures / 'pressure-empty-fixture'
+    marker.touch()
+    missing = ai('why is my computer slow?')
+    marker.unlink()
+    check(missing.returncode == 1 and b'[AI ERROR]' in missing.stdout and
+          b'No usable pressure averages' in missing.stdout, 'missing pressure data preserves helper status')
     timed = ai('--timeout-ms', '350', 'show CPU usage')
-    check(timed.returncode == 1 and b'[AI ERROR] Local command timed out' in timed.stdout,
+    check(timed.returncode == 1 and b'[AI ERROR] One CPU sample takes one second' in timed.stdout,
           'an incomplete CPU interval reports timeout')
     check(ai('show CPU usage and reboot').returncode == 3 and
           ai('--provider', 'primary', 'show CPU usage').returncode == 3,
@@ -426,11 +448,16 @@ def command_checks():
         raise AssertionError('expected exactly the interval row, never a first-since-boot sample')
     check('No mounted block devices' in drive_lines(b'{"blockdevices":[]}', False)[0],
           'empty block-device inventory is distinct from command failure')
-    block = {'path': '/dev/example', 'mountpoints': ['/space one', '/données', '/line\nbreak', '[SWAP]']}
+    block = {'path': '/dev/example', 'maj:min': '8:1', 'mountpoints': ['/space one', '/données', '/line\nbreak', '[SWAP]']}
     rows = drive_lines(json.dumps({'blockdevices':[block]}).encode(), False)
     check(len(rows) == 4 and '3 mount location(s)' in rows[0] and '"/space one"' in rows[1] and
           'données' in rows[2] and r'\n' in rows[3] and all('\n' not in r for r in rows),
           'each mount location is preserved, including spaces and UTF-8; no swap or forged row')
+    loops = [{'path': f'/dev/loop{n}', 'maj:min': f'7:{n}', 'mountpoints': [f'/snap/example/{n}']}
+             for n in range(40)]
+    filtered = drive_lines(json.dumps({'blockdevices': loops + [block]}).encode(), False)
+    check(filtered == rows and b'--exclude' in mounts.stdout and '1 device(s), 3 mount location(s)' in rows[0],
+          'forty loop mounts cannot displace a mounted disk and its three locations')
     brief = drive_lines(json.dumps({'blockdevices':[block]}).encode(), True)
     check(brief[-1].startswith('Showing 1 of 3'), 'brief mode counts every omitted complete location')
     block['mountpoints'] = ['/vol/' + str(i) for i in range(35)]
@@ -476,7 +503,7 @@ def command_optout():
     b = broker('--setup-file', str(record))
     check(ai('show CPU usage').returncode == 0, 'same trusted record initially allows a local command')
     record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
-    for prompt in ('show CPU usage', 'show mounted drives', 'diagnose way-w1-harmless'):
+    for prompt in ('show CPU usage', 'show mounted drives', 'diagnose way-w1-harmless', 'show resource pressure'):
         result = ai(prompt)
         check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
               b'[AI LOCAL COMMAND]' not in result.stdout and not requests, 'owner opts out before local execution')

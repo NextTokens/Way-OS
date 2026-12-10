@@ -13,9 +13,10 @@ import unicodedata
 
 COMMANDS = {
     'cpu': ('/usr/bin/vmstat', '-n', '-w', '-y', '1', '1'),
-    'drives': ('/usr/bin/lsblk', '--list', '--json', '--output', 'PATH,MOUNTPOINTS',
+    'drives': ('/usr/bin/lsblk', '--exclude', '7', '--list', '--json', '--output', 'PATH,MAJ:MIN,MOUNTPOINTS',
                '--filter', 'MOUNTPOINTS'),
     'diagnose': ('/usr/local/bin/way-diagnose', 'way-w1-harmless'),
+    'pressure': ('/usr/local/bin/way-pressure',),
 }
 MAX_CAPTURE = 512 * 1024
 MAX_ROWS = 32
@@ -125,11 +126,19 @@ def drive_lines(data, brief):
     if not isinstance(devices, list):
         raise ValueError
     result = []
+    mounted = set()
     total = size = 0
     for device in devices:
         if not isinstance(device, dict):
             raise ValueError
-        path, mounts = device['path'], device['mountpoints']
+        path, mounts, devnum = device['path'], device['mountpoints'], device['maj:min']
+        if not isinstance(devnum, str):
+            raise ValueError
+        parts = devnum.split(':')
+        if len(parts) != 2 or not all(p.isascii() and p.isdecimal() for p in parts):
+            raise ValueError
+        if int(parts[0]) == 7:
+            continue  # --exclude filters top-level devices; also exclude any loop device in a dependency.
         if not isinstance(path, str) or not path.startswith('/dev/') or not isinstance(mounts, list):
             raise ValueError
         for target in mounts:
@@ -137,6 +146,7 @@ def drive_lines(data, brief):
                 continue
             if not isinstance(target, str) or not target.startswith('/'):
                 raise ValueError
+            mounted.add(devnum)
             total += 1
             # Quote each field so a real newline in a name cannot create another command-output row.
             row = f'{json.dumps(path, ensure_ascii=False)} mounted at {json.dumps(target, ensure_ascii=False)}'
@@ -145,9 +155,9 @@ def drive_lines(data, brief):
                 result.append(row)
                 size += length
     if not total:
-        return ['No mounted block devices are visible in this mount namespace.']
+        return ['No mounted block devices are visible here after excluding loop devices.']
     shown = len(result)
-    result.insert(0, f'Mounted block devices: {total} mount location(s) visible.')
+    result.insert(0, f'Mounted block devices: {len(mounted)} device(s), {total} mount location(s). Loop devices excluded.')
     if total > shown:
         result.append(f'Showing {shown} of {total} mount locations; {total - shown} omitted by the display limit.')
     return result
@@ -170,13 +180,17 @@ def main(args):
     emit('LOCAL COMMAND', 'Command: ' + shlex.join(argv), cols)
     sys.stdout.flush()
     try:
+        if name == 'cpu' and remaining(deadline) < 1:
+            raise Unavailable('One CPU sample takes one second; retry with --timeout-ms 2000 or longer.')
         status, data = capture(argv, deadline)
-        if name == 'diagnose' and status in (0, 1):
+        if name in ('diagnose', 'pressure') and status in (0, 1):
             lines = data.decode('utf-8').split('\n')
             if lines and not lines[-1]:
                 lines.pop()
-            if not lines or len(lines) > 32 or len(data) > 4096:
-                raise ValueError
+            if len(lines) > 32 or len(data) > 4096:
+                raise Unavailable('Local diagnostic exceeds 32 lines or 4096 bytes; the result is incomplete.')
+            if not lines:
+                raise Unavailable('Local diagnostic returned no observations.')
         elif status:
             raise Unavailable(f'Local command exited {status}; data unavailable. Check tool support and access.')
         elif name == 'cpu':
@@ -192,7 +206,9 @@ def main(args):
     for line in lines:
         emit('LOCAL COMMAND', line, cols)
     if status:
-        emit('ERROR', 'The service diagnosis could not establish a current snapshot.', cols)
+        message = ('The service diagnosis could not establish a current snapshot.' if name == 'diagnose'
+                   else 'No usable resource-pressure averages are visible.')
+        emit('ERROR', message, cols)
     return int(status != 0)
 
 

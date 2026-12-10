@@ -68,7 +68,7 @@ a notice when it omits one. If neither fits, the error suggests retrying without
 `--brief`.
 
 The default route recognizes the following complete questions. ASCII case and
-repeated or outer ordinary spaces are ignored. A final period or question marks
+repeated or outer ordinary spaces are ignored. A final period or question/exclamation marks
 are optional. The usual input checks for tabs, line breaks and controls still apply.
 
 | Requested information | English questions |
@@ -91,8 +91,9 @@ recognized command never falls back to an HTTP provider after an error.
 
 | Request | Fixed command and result |
 | --- | --- |
-| Show CPU usage · Show current CPU usage · What is my CPU usage? · How busy is my CPU? | `/usr/bin/vmstat -n -w -y 1 1` samples one second across CPUs. Executing time excludes idle, I/O wait and stolen time. Percentages use the tool's rounded observations. |
-| Show mounted drives · List mounted drives · Which drives are mounted? · What drives are mounted? | `/usr/bin/lsblk --list --json --output PATH,MOUNTPOINTS --filter MOUNTPOINTS` reports each visible block device and its mount locations. Remote filesystems, swap, virtual filesystems and mount options are outside this view. |
+| Show CPU usage! · Show current CPU usage · What is my CPU usage? · What's my CPU usage? · How busy is my CPU? | `/usr/bin/vmstat -n -w -y 1 1` samples one second across CPUs. Executing time excludes idle, I/O wait and stolen time. Percentages use the tool's rounded observations. |
+| Show mounted drives · Show me my mounted drives · List mounted drives · Which drives are mounted? · What drives are mounted? | `/usr/bin/lsblk --exclude 7 --list --json --output PATH,MAJ:MIN,MOUNTPOINTS --filter MOUNTPOINTS` reports each visible block device and its mount locations. Loop devices, remote filesystems, swap, virtual filesystems and mount options are outside this view. |
+| Show resource pressure · Why is my computer slow? | `/usr/local/bin/way-pressure` reads system-wide CPU, memory and I/O pressure windows. It identifies unavailable readings and leaves the cause of a slowdown open. |
 | Diagnose way-w1-harmless · Diagnose the sample service | `/usr/local/bin/way-diagnose way-w1-harmless` reads the fixed sample service's status and current-boot journal summary. An unavailable diagnosis is reported as such. |
 
 Mount locations are quoted, including names with spaces. The full view keeps up

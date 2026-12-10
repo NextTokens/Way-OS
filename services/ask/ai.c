@@ -88,8 +88,15 @@ static int emit(const char *label, const char *text, unsigned n, unsigned cols)
     if (!start) putchar('\n');
     return ferror(stdout) ? -1 : 0;
 }
+static const char usage_line[] =
+    "usage: ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION\n";
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--help")) {
+        fputs(usage_line, stdout);
+        puts("Local examples: show CPU usage | show mounted drives | show resource pressure | diagnose way-w1-harmless");
+        return 0;
+    }
     way_ask_request q={.version=WAY_ASK_VERSION,.type=WAY_ASK_INVOKE,.req_id=(uint32_t)getpid(),.max_tokens=120};
     uint32_t timeout=WAY_ASK_DECODE_MS;
     int i=1;
@@ -159,7 +166,11 @@ int main(int argc, char **argv)
         if (r.provenance != WAY_ASK_COMMAND_READY) {
             fputs("[AI ERROR] local command acknowledgment unavailable\n", stdout); return 1;
         }
-        const char *name = command == WAY_CMD_CPU ? "cpu" : command == WAY_CMD_DRIVES ? "drives" : "diagnose";
+        static const char *const names[] = {
+            [WAY_CMD_CPU] = "cpu", [WAY_CMD_DRIVES] = "drives",
+            [WAY_CMD_DIAGNOSE] = "diagnose", [WAY_CMD_PRESSURE] = "pressure",
+        };
+        const char *name = names[command];
         char deadline[32], width[16];
         snprintf(deadline, sizeof(deadline), "%llu", (unsigned long long)q.deadline_ms);
         snprintf(width, sizeof(width), "%u", cols);
@@ -187,6 +198,6 @@ int main(int argc, char **argv)
     }
     return 0;
 usage:
-    fputs("usage: ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION\n",stderr);
+    fputs(usage_line,stderr);
     return 2;
 }

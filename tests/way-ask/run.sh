@@ -35,9 +35,22 @@ if [ "$builds" = local-commands ]; then
     cat > "$work/command-bin/way-diagnose" <<'FIXTURE'
 #!/bin/sh
 [ "$#" = 1 ] && [ "$1" = way-w1-harmless ] || exit 2
+if [ -e /usr/local/bin/diagnostic-size-fixture ]; then
+    n=0; while [ "$n" -lt 33 ]; do echo "fixture row"; n=$((n + 1)); done
+    exit 0
+fi
 printf 'Diagnostic fixture, ordinary uid %s\n' "$(id -u)"
 FIXTURE
-    chmod 755 "$work/command-bin/way-diagnose"
+    cat > "$work/command-bin/way-pressure" <<'FIXTURE'
+#!/bin/sh
+[ "$#" = 0 ] || exit 2
+if [ -e /usr/local/bin/pressure-empty-fixture ]; then
+    echo 'No usable pressure averages are visible.'
+    exit 1
+fi
+printf '%s\n' 'pressure fixture'
+FIXTURE
+    chmod 755 "$work/command-bin/way-diagnose" "$work/command-bin/way-pressure"
     cat > "$work/run-command-mode.sh" <<'FIXTURE'
 set -eu
 . "$WL/tools/toolroot-select.sh"

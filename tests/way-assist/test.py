@@ -44,7 +44,7 @@ class Fixture:
         self.transcript, self.sent, self.ran = [], [], []
         self.journal = Journal()
         self.session = Session('Understand the local notes', self.ask, self.transcript.append,
-                               self.plan_call, self.run, opener or (lambda: self.journal))
+                               self.plan_call, self.run, opener or (lambda: self.journal), prepare_approval=lambda: None)
 
     def ask(self, prompt):
         self.transcript.append(prompt)

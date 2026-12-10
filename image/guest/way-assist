@@ -149,6 +149,17 @@ def interactive_terminal():
         return False
 
 
+def prepare_terminal_approval():
+    # Flush before displaying the prompt so a fresh response is retained.
+    if not interactive_terminal():
+        raise Problem('Return to the foreground terminal before approving.')
+    sys.stdout.flush()
+    try:
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except (termios.error, OSError, ValueError):
+        raise Problem('Could not prepare the terminal for a fresh approval.') from None
+
+
 def manual_shell(cwd):
     if not interactive_terminal():
         raise Problem('Same-terminal takeover needs a foreground terminal.')
@@ -177,8 +188,10 @@ def manual_shell(cwd):
 
 class Session:
     def __init__(self, goal, ask=input, say=print, planner=request_model, runner=None, journal_open=open_journal,
-                 takeover=manual_shell, tty_ready=interactive_terminal, review='together', save_review=None, sharing='ask', save_sharing=None):
+                 takeover=manual_shell, tty_ready=interactive_terminal, review='together', save_review=None, sharing='ask', save_sharing=None,
+                 prepare_approval=prepare_terminal_approval):
         self.review = review
+        self.prepare_approval = prepare_approval
         self.save_review = save_review
         self.sharing, self.save_sharing = sharing, save_sharing
         self.interrupted = False
@@ -203,14 +216,7 @@ class Session:
         return self.ask(prompt).strip()
 
     def approval(self, prompt):
-        # Discard input typed while the proposal was being generated or a previous step ran.
-        # Flush before emitting the prompt so a response to the visible prompt is retained.
-        if self.ask is input:
-            sys.stdout.flush()
-            try:
-                termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
-            except (termios.error, OSError, ValueError):
-                raise Problem('Could not prepare the terminal for a fresh approval.') from None
+        self.prepare_approval()
         return self.answer(prompt)
 
     def record(self, text):
@@ -680,7 +686,7 @@ class Session:
                              'Adding observations still requires confirmation.')
                     self.set_sharing(self.approval(f'Current sharing is {self.sharing}. Save ask / requests, or Enter to keep > '))
                 elif action in ('send', 'yes', 'y', 'no', 'n', 'decline', 'cancel', 'run'):
-                    self.say('There is no pending approval. Type retry to return to your request or Enter to finish.')
+                    self.say('There is no pending approval. Type retry to repeat the last request or check, or Enter to finish.')
                 elif action == 'mode':
                     self.say('Review together approves one displayed plan. Review each prompts before every command.')
                     self.set_review(self.answer(f'Current mode is {self.review}. Save each / together, or Enter to keep > '))

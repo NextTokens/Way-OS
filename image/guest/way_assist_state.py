@@ -102,7 +102,7 @@ class Journal:
 
     def _save(self):
         name = '.new-' + secrets.token_hex(8)
-        data = json.dumps({'version': 1, 'steps': self.steps}, separators=(',', ':')).encode()
+        data = json.dumps({'version': 2, 'steps': self.steps}, separators=(',', ':')).encode()
         fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=self.fd)
         try:
             with os.fdopen(fd, 'wb') as stream:
@@ -117,11 +117,13 @@ class Journal:
             except FileNotFoundError:
                 pass
 
-    def begin(self, command):
+    def begin(self, command, scope):
+        if scope not in ('ordinary', 'delegated'):
+            raise ValueError('Unknown execution scope.')
         if len(self.steps) >= 256:
             raise OSError('Session step limit reached. Start a new session.')
         self.steps.append({'sha256': hashlib.sha256(command.encode()).hexdigest(),
-                           'time': int(time.time()), 'status': None})
+                           'scope': scope, 'time': int(time.time()), 'status': None})
         self._save()
         return len(self.steps) - 1
 
@@ -142,11 +144,13 @@ def read_steps(directory, identifier):
                 raise ValueError('Invalid receipt.')
             obj = json.loads(stream.read(40001))
         steps = obj['steps']
-        if obj['version'] != 1 or not isinstance(steps, list) or len(steps) > 256:
+        if type(obj['version']) is not int or obj['version'] not in (1, 2) or not isinstance(steps, list) or len(steps) > 256:
             raise ValueError('Invalid receipt.')
         for step in steps:
             if not isinstance(step, dict) or not re.fullmatch('[a-f0-9]{64}', step['sha256']):
                 raise ValueError('Invalid receipt.')
+            if obj['version'] == 2 and step.get('scope') not in ('ordinary', 'delegated'):
+                raise ValueError('Invalid execution scope.')
             if step['status'] is not None and type(step['status']) is not int:
                 raise ValueError('Invalid exit status.')
         return steps
@@ -169,7 +173,8 @@ def main(args):
     for i, step in enumerate(steps, 1):
         result = ('interrupted or unrecorded; effects unknown' if step['status'] is None
                   else f"exit {step['status']}; verify effects before retrying")
-        print(f"Step {i}  {step['sha256'][:12]}  {result}")
+        scope = step.get('scope', 'scope unrecorded')
+        print(f"Step {i}  {step['sha256'][:12]}  {scope}  {result}")
     if sys.stdin.isatty() and sys.stdout.isatty():
         goal = input('What outcome should we check now? Enter to leave: ').strip()
         if goal:

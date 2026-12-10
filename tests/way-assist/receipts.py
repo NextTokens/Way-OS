@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -30,13 +31,28 @@ class Receipts(unittest.TestCase):
 
     def test_pending_survives_before_running_and_finished_status_is_distinct(self):
         journal = self.journal()
-        index = journal.begin('fixture command')
+        index = journal.begin('fixture command', 'delegated')
         self.assertIsNone(state.read_steps(self.base, journal.id)[index]['status'])
         journal.end(index, 23)
         self.assertEqual(state.read_steps(self.base, journal.id)[index]['status'], 23)
         p = Path(self.work.name) / 'way-assist' / journal.id / 'receipt'
         self.assertNotIn('fixture command', p.read_text())
         self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+
+    def test_new_receipts_bind_scope_and_old_receipts_remain_readable(self):
+        journal = self.journal()
+        journal.begin('fixture command', 'ordinary')
+        path = Path(self.work.name) / 'way-assist' / journal.id / 'receipt'
+        doc = json.loads(path.read_bytes())
+        self.assertEqual(doc['version'], 2)
+        self.assertEqual(state.read_steps(self.base, journal.id)[0]['scope'], 'ordinary')
+        del doc['steps'][0]['scope']
+        path.write_text(json.dumps(doc))
+        with self.assertRaises(ValueError):
+            state.read_steps(self.base, journal.id)
+        doc['version'] = 1
+        path.write_text(json.dumps(doc))
+        self.assertNotIn('scope', state.read_steps(self.base, journal.id)[0])
 
     def test_private_persistent_review_preference(self):
         self.assertEqual(state.load_review(), 'together')
@@ -66,8 +82,8 @@ class Receipts(unittest.TestCase):
 
     def test_independent_sessions_and_corrupt_entries(self):
         a, b = self.journal(), self.journal()
-        a.begin('one')
-        b.begin('two')
+        a.begin('one', 'ordinary')
+        b.begin('two', 'delegated')
         b.end(0, 0)
         self.assertNotEqual(a.id, b.id)
         self.assertIsNone(state.read_steps(self.base, a.id)[0]['status'])

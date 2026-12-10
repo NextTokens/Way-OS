@@ -28,7 +28,7 @@ class Journal:
     def __init__(self):
         self.events = []
 
-    def begin(self, command):
+    def begin(self, command, scope):
         self.events.append(('begin', command))
         return len(self.events)
 

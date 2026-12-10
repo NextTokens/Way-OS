@@ -1,0 +1,185 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Show the sample service's local manager state and recent visible journal evidence."""
+import json
+import os
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+UNIT = 'way-w1-harmless.service'
+LIMIT = 16
+SHOW = ('/usr/bin/systemctl', '--system', '--no-pager', 'show',
+        '--property=Id,LoadState,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,InvocationID', UNIT)
+JOURNAL = ('/usr/bin/journalctl', '--system', '--boot=0', '--no-pager', '--unit=' + UNIT,
+           '--lines=' + str(LIMIT), '--output=json',
+           '--output-fields=_PID,UNIT,_SYSTEMD_UNIT,MESSAGE_ID,UNIT_RESULT,__MONOTONIC_TIMESTAMP')
+EVENTS = {
+    '39f53479d3a045ac8e11786248231fbf': 'start completed',
+    'be02cf6855d2428ba40df7e9d022f03d': 'start failed',
+    'd9b373ed55a64feb8242e02dbe79a49c': 'unit failed',
+    'de5b426a63be47a7b6ac3eaac82e2f6f': 'stop requested',
+    '9d1aaa27d60140bd96365438aad20286': 'stop completed',
+    '7ad2d189f7e94e70a38c781354912448': 'unit became inactive successfully',
+}
+
+
+def query(argv, seconds=2.5, limit=65536):
+    """Read a bounded reply. Native tools have no pager, terminal input or inherited bus overrides."""
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin', 'SYSTEMD_COLORS': '0'})
+    except PermissionError:
+        return 'access denied', b''
+    except OSError:
+        return 'utility unavailable', b''
+    deadline = time.monotonic() + seconds
+    data = bytearray()
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while selector.select(max(0, deadline - time.monotonic())):
+                chunk = os.read(proc.stdout.fileno(), 4096)
+                if not chunk:
+                    rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                    return ('query failed' if rc else ''), bytes(data)
+                data.extend(chunk)
+                if len(data) > limit:
+                    return 'output limit reached', b''
+                if time.monotonic() >= deadline:
+                    break
+    except subprocess.TimeoutExpired:
+        pass
+    except OSError:
+        return 'read failed', b''
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    return 'query timed out', b''
+
+
+def permission_warning(line):
+    return any(phrase in line.lower() for phrase in
+               (b'permission denied', b'insufficient permissions', b'access denied',
+                b'not seeing messages from other users', b'not seeing messages from the system'))
+
+
+def journal_summary(error, data):
+    records = 0
+    events = []
+    incomplete = False
+    restricted = False
+    for line in data.splitlines():
+        if not line.strip() or line == b'-- No entries --':
+            continue
+        if not line.startswith(b'{'):
+            restricted |= permission_warning(line)
+            incomplete = True
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            incomplete = True
+            continue
+        if not isinstance(row, dict):
+            incomplete = True
+            continue
+        manager = row.get('_PID') == '1' and row.get('UNIT') == UNIT
+        if not manager and row.get('_SYSTEMD_UNIT') != UNIT:
+            incomplete = True
+            continue
+        records += 1
+        kind = row.get('MESSAGE_ID')
+        stamp = row.get('__MONOTONIC_TIMESTAMP')
+        if manager and isinstance(kind, str) and kind in EVENTS and isinstance(stamp, str) and \
+                re.fullmatch(r'[0-9]{1,18}', stamp):
+            label = EVENTS[kind]
+            result = row.get('UNIT_RESULT')
+            if kind == 'd9b373ed55a64feb8242e02dbe79a49c' and result in (
+                    'exit-code', 'signal', 'core-dump', 'timeout', 'watchdog', 'oom-kill', 'start-limit-hit'):
+                label += f' (result={result})'
+            events.append((int(stamp), label))
+    if restricted:
+        visibility = 'access restricted for this account'
+    elif error:
+        visibility = error
+    elif incomplete:
+        visibility = 'partial or unreadable reply'
+    elif not records:
+        visibility = 'no matching records visible to this account'
+    else:
+        visibility = 'records visible to this account'
+    noun = 'record' if records == 1 else 'records'
+    lines = [f'Current-boot journal: {records} identified {noun} in the last {LIMIT} requested ({visibility}).']
+    for stamp, event in sorted(events)[-3:]:
+        lines.append(f'  Boot +{stamp // 1000000}.{stamp % 1000000 // 1000:03d}s: {event}.')
+    return lines
+
+
+def status_summary(error, data):
+    if error:
+        reason = 'access denied' if any(map(permission_warning, data.splitlines())) else error
+        return [f'Current manager status unavailable ({reason}).'], 1
+    fields = {}
+    for line in data.decode('ascii', errors='replace').splitlines():
+        key, sep, value = line.partition('=')
+        if sep and key in ('Id', 'LoadState', 'ActiveState', 'SubState', 'Result',
+                           'ExecMainCode', 'ExecMainStatus', 'InvocationID'):
+            if key in fields or not re.fullmatch(r'[A-Za-z0-9.-]{0,50}', value):
+                return ['Current manager reply could not be verified.'], 1
+            fields[key] = value
+    load = fields.get('LoadState')
+    active = fields.get('ActiveState')
+    if fields.get('Id') != UNIT or not load or not active:
+        return ['Current manager reply did not identify the unit and its state.'], 1
+    lines = [f"Manager: load={load}, active={active}, substate={fields.get('SubState') or 'unavailable'}."]
+    result = fields.get('Result')
+    if result:
+        lines.append(f'Manager service result: {result}.')
+    invocation = fields.get('InvocationID', '')
+    if re.fullmatch(r'[0-9a-f]{32}', invocation) and invocation != '0' * 32:
+        lines.append(f'Invocation ID: {invocation}')
+    if load == 'not-found':
+        lines.append('Suggestion: verify this image contains the shipped sample unit.')
+    elif active == 'failed':
+        code, status = fields.get('ExecMainCode'), fields.get('ExecMainStatus', '')
+        if re.fullmatch(r'[0-9]{1,3}', status) and int(status) <= 255:
+            if result == 'exit-code' and code == '1':
+                name = ' (EXEC)' if status == '203' else ''
+                lines.append(f'Recorded exit status: {status}{name}.')
+            elif result in ('signal', 'core-dump') and code in ('2', '3'):
+                lines.append(f'Recorded signal number: {status}.')
+        if result == 'exit-code' and code == '1' and status == '203':
+            lines.append('Suggestion: verify /usr/lib/way-w1/way-launch exists and is executable in the image.')
+        elif result == 'start-limit-hit':
+            lines.append('Suggestion: inspect the earlier start failure before attempting another start.')
+        elif result == 'oom-kill':
+            lines.append('Suggestion: inspect memory pressure and the service memory limit at the time of this failure.')
+        elif result == 'timeout':
+            lines.append('Suggestion: compare the service startup and stop timeouts with the recorded events.')
+        else:
+            lines.append('Suggestion: review the unit journal with the image owner before changing the service.')
+    elif active == 'active':
+        lines.append('The unit is active now.')
+    return lines, 0
+
+
+def main(args, run=query):
+    if args != ['way-w1-harmless']:
+        print('Usage: way-diagnose way-w1-harmless', file=sys.stderr)
+        return 2
+    # Read history first, then ask the manager for the latest state. History
+    # and manager state can differ, e.g. after recovery or another failure.
+    history = journal_summary(*run(JOURNAL))
+    current, rc = status_summary(*run(SHOW))
+    for line in [f'Unit: {UNIT}', *current, *history]:
+        print(line)
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

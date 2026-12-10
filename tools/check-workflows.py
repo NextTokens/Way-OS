@@ -113,6 +113,7 @@ RUN_COMMANDS = (
     'python3 -B tests/way-tools/spdx_check.py --repo .',
     'sh tools/fetch-toolroot.sh',
     'python3 -B .claude/hooks/test_guard.py',
+    'python3 -B tests/way-diagnose/test.py',
     'python3 -B tests/way-image/audit_check_test.py',
     'python3 -B tests/way-image/probe_contract_test.py',
     'python3 -B tests/way-image/walk_checks_test.py',

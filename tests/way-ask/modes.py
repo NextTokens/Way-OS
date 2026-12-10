@@ -161,6 +161,28 @@ def ai(*args):
     return subprocess.run([str(BIN / 'ai'), *args], cwd=WORK, capture_output=True, timeout=5)
 
 
+def assist_bridge():
+    def propose(document):
+        return subprocess.run([str(BIN / 'ai'), '--assist-propose'], cwd=WORK,
+                              input=document, capture_output=True, timeout=5)
+
+    document = b'{"goal":"synthetic request","evidence":"quote \\" and brace }"}'
+    start('way-askd', [])
+    b = broker()
+    check(propose(document).returncode != 0 and not requests, 'missing configuration sends nothing')
+    stop(b)
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
+    b = broker()
+    for invalid in (b'', b'{}\n', b'word', b'{\x1b}', b'{' + b'x'*3071 + b'}'):
+        result = propose(invalid)
+        check(result.returncode == 2 and not result.stdout and not requests, 'invalid request sends nothing')
+    result = propose(document)
+    check(result.returncode == 0 and result.stdout == b'Local stand-in answer.' and
+          len(requests) == 1 and requests[0][1]['messages'][0]['content'].encode() == document,
+          'proposal bridge sends exact preview and returns unwrapped model text')
+    stop(b)
+
+
 def setup_env(test_root, broker_path=None, restart_fail=False):
     env = {**os.environ, 'WAY_AI_SETUP_TEST_ROOT': str(test_root),
            'WAY_AI_SETUP_TEST_BROKER': str(broker_path or BIN / 'wayllm-broker')}
@@ -531,6 +553,10 @@ def check_key_file_boundaries(key_file):
 
 
 try:
+    if sys.argv[4:] == ['--assist-bridge']:
+        assist_bridge()
+        print(f'PASS terminal proposal bridge: {checks} checks')
+        sys.exit(0)
     if sys.argv[4:] == ['--sample-explanation']:
         verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'way-diagnose/provider.py'))['verify']
         verify(start, broker, stop, ai, setup, f'https://localhost:{server.server_port}/answer',

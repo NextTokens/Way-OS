@@ -98,6 +98,9 @@ exec /usr/local/bin/ai "$@"
 WRAPPER
     chmod 755 /usr/lib/way-desktop/ask
     install -D -m 755 guest/way-system-question /usr/local/lib/way/way-system-question
+    install -m 755 guest/way-assist /usr/local/lib/way/way-assist
+    install -m 644 guest/way_assist_run.py /usr/local/lib/way/way_assist_run.py
+    install -m 755 guest/way_assist_state.py /usr/local/lib/way/way_assist_state.py
     # The owner's client of the setup service (/usr/local/bin/way-ai-setup) is installed by
     # guest-build.sh; the service itself is the helper in serve mode.
     install -m 644 guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules

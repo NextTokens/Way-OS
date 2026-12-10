@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[2] / 'image/guest/way_assist_state.py'
+spec = importlib.util.spec_from_file_location('way_assist_state', path)
+state = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(state)
+
+
+class Receipts(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        variables = patch.dict(os.environ, XDG_STATE_HOME=self.work.name)
+        variables.start()
+        self.addCleanup(variables.stop)
+        self.base = state.private_directory()
+        self.addCleanup(os.close, self.base)
+
+    def journal(self):
+        journal = state.Journal.open()
+        self.addCleanup(os.close, journal.fd)
+        return journal
+
+    def test_pending_survives_before_running_and_finished_status_is_distinct(self):
+        journal = self.journal()
+        index = journal.begin('fixture command')
+        self.assertIsNone(state.read_steps(self.base, journal.id)[index]['status'])
+        journal.end(index, 23)
+        self.assertEqual(state.read_steps(self.base, journal.id)[index]['status'], 23)
+        p = Path(self.work.name) / 'way-assist' / journal.id / 'receipt'
+        self.assertNotIn('fixture command', p.read_text())
+        self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+
+    def test_independent_sessions_and_corrupt_entries(self):
+        a, b = self.journal(), self.journal()
+        a.begin('one')
+        b.begin('two')
+        b.end(0, 0)
+        self.assertNotEqual(a.id, b.id)
+        self.assertIsNone(state.read_steps(self.base, a.id)[0]['status'])
+        with self.assertRaises(ValueError):
+            state.read_steps(self.base, '../other')
+        receipt = Path(self.work.name) / 'way-assist' / a.id / 'receipt'
+        receipt.write_text('invalid')
+        with self.assertRaises(ValueError):
+            state.read_steps(self.base, a.id)
+        receipt.unlink()
+        receipt.symlink_to('/dev/null')
+        with self.assertRaises(OSError):
+            state.read_steps(self.base, a.id)
+
+
+if __name__ == '__main__':
+    unittest.main()

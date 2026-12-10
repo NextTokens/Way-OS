@@ -19,6 +19,12 @@ export default class WayDesktop extends Extension {
             () => this._bar ? this._closeAsk() : this._openAsk());
         this._capture = global.stage.connect('captured-event', (_a, event) => {
             if (this._bar && event.type() === Clutter.EventType.KEY_PRESS &&
+                event.get_key_symbol() === Clutter.KEY_Return &&
+                (event.get_state() & Clutter.ModifierType.CONTROL_MASK)) {
+                this._openTerminal();
+                return Clutter.EVENT_STOP;
+            }
+            if (this._bar && event.type() === Clutter.EventType.KEY_PRESS &&
                 event.get_key_symbol() === Clutter.KEY_Escape) {
                 this._closeAsk();
                 return Clutter.EVENT_STOP;
@@ -33,11 +39,15 @@ export default class WayDesktop extends Extension {
         this._bar = new St.BoxLayout({vertical: true, style_class: 'way-ask', reactive: true,
             width: Math.min(1080, monitor.width - 80), height: 350});
         this._bar.add_child(new St.Label({text: 'Ask Way', style_class: 'way-title'}));
-        this._bar.add_child(new St.Label({text: 'restart way-w1-harmless asks for approval · Esc closes', style_class: 'way-hint'}));
-        this._entry = new St.Entry({hint_text: 'Ask a question or type the sample command…', can_focus: true});
+        this._bar.add_child(new St.Label({text: 'Enter asks · Ctrl+Enter opens Terminal · Esc closes', style_class: 'way-hint'}));
+        this._entry = new St.Entry({hint_text: 'Ask a question or describe a task…', can_focus: true});
         this._entry.clutter_text.set_max_length(3072);
         this._entry.clutter_text.connect('activate', () => this._ask());
         this._bar.add_child(this._entry);
+        const terminal = new St.Button({label: 'Work on this in Terminal', can_focus: true,
+            style_class: 'button', x_align: Clutter.ActorAlign.START});
+        terminal.connect('clicked', () => this._openTerminal());
+        this._bar.add_child(terminal);
         this._rows = new St.BoxLayout({vertical: true});
         const scroll = new St.ScrollView({x_expand: true, y_expand: true});
         scroll.set_child(this._rows);
@@ -95,6 +105,17 @@ export default class WayDesktop extends Extension {
             this._askProcess = null;
             this._entry.clutter_text.set_editable(true);
             this._row('[AI ERROR] Answer bridge unavailable');
+        }
+    }
+
+    _openTerminal() {
+        const goal = this._entry.get_text().trim();
+        try {
+            Gio.Subprocess.new(['/usr/bin/gnome-terminal', '--', '/usr/local/bin/ai',
+                '--assist', ...(goal ? [goal] : [])], Gio.SubprocessFlags.NONE);
+            this._closeAsk();
+        } catch (_error) {
+            this._row('[AI ERROR] Open a terminal and run ai --assist.');
         }
     }
 

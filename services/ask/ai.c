@@ -89,9 +89,65 @@ static int emit(const char *label, const char *text, unsigned n, unsigned cols)
     return ferror(stdout) ? -1 : 0;
 }
 static const char usage_line[] =
-    "usage: ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION\n";
+    "usage: ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION\n"
+    "       ai --assist [GOAL ...]   open an interactive terminal session\n"
+    "       ai --assist --receipts | --resume ID   inspect prior steps\n";
+
+/* The controller presents this exact document before it calls the broker. Keep
+ * it off argv and preserve the model's JSON without the human renderer's wraps. */
+static int assist_proposal(void)
+{
+    if (isatty(STDIN_FILENO) || isatty(STDOUT_FILENO)) {
+        fputs("Use ai --assist in a terminal.\n", stderr);
+        return 2;
+    }
+    way_ask_request q = {.version=WAY_ASK_VERSION, .type=WAY_ASK_INVOKE,
+                         .req_id=(uint32_t)getpid()};
+    size_t n = fread(q.prompt, 1, sizeof(q.prompt), stdin);
+    if (ferror(stdin) || fgetc(stdin) != EOF || n < 2 || q.prompt[0] != '{' || q.prompt[n-1] != '}') {
+        fputs("Invalid or oversized assistant request.\n", stderr);
+        return 2;
+    }
+    for (size_t i=0; i<n; ++i) {
+        unsigned char c = (unsigned char)q.prompt[i];
+        if (c < 0x20 || c > 0x7e) {
+            fputs("Assistant requests must use single-line escaped JSON.\n", stderr);
+            return 2;
+        }
+    }
+    q.prompt_len = (uint32_t)n;
+    q.deadline_ms = way_clock_ms() + WAY_ASK_DECODE_MS;
+    way_ask_response r;
+    int rc = way_ask_call(WAY_ASK_ROUTE_ENDPOINT, &q, &r, -1);
+    if (rc || r.provenance != WAY_ASK_MODEL || (r.flags & WAY_ASK_CUT_LENGTH)) {
+        const char *reason = "Provider returned no complete model proposal.";
+        if (r.status == WAYLLM_ERR_NOT_CONFIGURED) reason = "AI provider is not configured.";
+        else if (r.status == WAYLLM_ERR_DENIED) reason = "The owner's AI settings deny this request.";
+        else if (r.status == WAYLLM_ERR_TIMEOUT) reason = "The proposal request timed out.";
+        else if (r.status == WAYLLM_ERR_QUOTA_EXCEEDED) reason = "The provider token budget was exceeded.";
+        fprintf(stderr, "%s\n", reason);
+        return 1;
+    }
+    return fwrite(r.text, 1, r.text_len, stdout) == r.text_len && !fflush(stdout) ? 0 : 1;
+}
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--assist-propose")) return assist_proposal();
+    if (argc >= 3 && !strcmp(argv[1], "--assist") &&
+        (!strcmp(argv[2], "--receipts") || !strcmp(argv[2], "--resume"))) {
+        argv[1] = "way-assist-receipts";
+        execv("/usr/local/lib/way/way_assist_state.py", argv+1);
+        fputs("ai: terminal assistant receipts unavailable\n", stderr);
+        return 1;
+    }
+    if ((argc > 1 && !strcmp(argv[1], "--assist")) ||
+        (argc == 1 && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO))) {
+        char **args = argc > 1 ? argv+1 : argv;
+        args[0] = "way-assist";
+        execv("/usr/local/lib/way/way-assist", args);
+        fputs("ai: terminal assistant is unavailable on this installation\n", stderr);
+        return 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "--help")) {
         fputs(usage_line, stdout);
         puts("Local examples: show CPU usage | show mounted drives | show resource pressure | diagnose way-w1-harmless");

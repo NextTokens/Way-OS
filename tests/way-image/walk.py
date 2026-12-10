@@ -657,7 +657,8 @@ class Boot:
 
     @staticmethod
     def ask_visible(image):
-        hints = ('restart way-w1-harmless asks for approval · Esc closes',
+        hints = ('Enter asks · Ctrl+Enter opens Terminal · Esc closes',
+                 'restart way-w1-harmless asks for approval · Esc closes',
                  'Answers only · Super+/ opens · Esc closes')
         return any(text_score(image, hint, (118, 487, 560, 514), 14, 120) > .9 for hint in hints)
 

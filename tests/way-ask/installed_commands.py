@@ -19,6 +19,8 @@ def observed(question):
     if reply.returncode:
         raise AssertionError(f'{question}: command failed ({reply.returncode})')
     lines = reply.stdout.splitlines()
+    if lines and re.fullmatch(r'ai: waiting for the answer - up to [0-9]+ ms', lines[0]):
+        lines = lines[1:]
     prefix = '[AI LOCAL COMMAND] '
     if not lines or not all(line.startswith(prefix) for line in lines):
         raise AssertionError(f'{question}: missing local command provenance')

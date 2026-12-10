@@ -479,6 +479,92 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(f.ran)
         self.assertIn('no pending approval', f.text)
 
+    def test_retry_keeps_delegation_and_new_task_uses_review_preference(self):
+        for pref in ('each', 'together'):
+            for first_approval in ('', 'run group 1'):
+                with self.subTest(preference=pref, first=first_approval):
+                    f = Fixture(['n', 'delegate', 'y', first_approval, 'retry', 'y',
+                                 'run group 2', 'A different task', 'y', 'n', ''],
+                                outcomes=[(1, 'measurement failed'), (0, 'measured')])
+                    f.session.review = pref
+                    f.session.run()
+                    requested_modes = [json.loads(payload)['mode'] for payload in f.sent]
+                    self.assertEqual(requested_modes, ['delegated', 'delegated',
+                                     'guided' if pref == 'each' else 'together'])
+                    self.assertEqual([delegated for _, delegated, _ in f.ran],
+                                     [True] * (2 if first_approval else 1))
+                    scope = APP['ISOLATED_SCOPE']
+                    self.assertEqual(f.transcript.count(scope), 2)
+                    self.assertIn(APP['ORDINARY_SCOPE'], f.transcript)
+
+    def test_user_target_precedes_model_and_survives_verification_retry(self):
+        for actual, answer in [('expected local value', 'matched the expected whole'),
+                               ('different', 'did not match the expected whole')]:
+            with self.subTest(actual=actual):
+                f = Fixture(['n', 'verify', 'target', 'expected local value', 'n',
+                             'retry', 'yes', 'run', ''], {'check': 'inspect-state', 'why': 'Read the current value.'},
+                            [(0, actual)])
+                f.session.run()
+                self.assertEqual(len(f.sent), 1)
+                self.assertNotIn(b'expected local value', f.sent[0])
+                self.assertEqual(json.loads(f.sent[0])['mode'], 'verify')
+                self.assertEqual(f.ran, [('inspect-state', True, 30)])
+                self.assertIn('Your private target', f.session.verdict)
+                self.assertIn(answer, f.session.verdict)
+
+    def test_model_cannot_replace_the_users_verification_target(self):
+        f = Fixture(['target', 'user value', 'yes'],
+                    {'check':'measure', 'why':'Observe', 'expect':'model value'})
+        with self.assertRaises(Problem):
+            f.session.verify()
+        self.assertFalse(f.ran)
+        self.assertNotIn(b'user value', f.sent[0])
+
+    def test_approval_discards_input_queued_while_planner_is_busy(self):
+        ready, release = os.pipe()
+        pid, master = pty.fork()
+        if pid == 0:
+            os.close(release)
+            try:
+                def planner(_):
+                    print('PREPARING', flush=True)
+                    os.read(ready, 1)
+                    return json.dumps(ONE).encode()
+                def inert_runner(*args, **kwargs):
+                    return 0, 'FRESH APPROVAL OBSERVED'
+                session = Session('Inspect the notes', planner=planner, runner=inert_runner,
+                                  journal_open=Journal, sharing='requests')
+                session.plan('together')
+                sys.stdout.flush()
+            finally:
+                os._exit(0)
+        os.close(ready)
+        data = bytearray()
+        def wait_for(marker):
+            end = time.monotonic() + 5
+            while marker not in data:
+                delay = end - time.monotonic()
+                if delay <= 0 or not select.select([master], [], [], delay)[0]:
+                    self.fail(f'Timed out waiting for {marker!r}')
+                data.extend(os.read(master, 16384))
+        try:
+            wait_for(b'PREPARING')
+            os.write(master, b'n\n')
+            os.write(release, b'1')
+            wait_for(b'Run this command? [y/N] > ')
+            self.assertIn(APP['ORDINARY_SCOPE'].encode(), data)
+            os.write(master, b'y\n')
+            wait_for(b'FRESH APPROVAL OBSERVED')
+        finally:
+            os.close(release)
+            os.close(master)
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+
     def test_same_words_execute_only_the_approved_model_selection(self):
         goal = 'How busy is my CPU?'
         for command in ('different-tool --first-sample', 'another-tool --sample'):

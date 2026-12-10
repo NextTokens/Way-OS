@@ -122,7 +122,9 @@ static int assist_proposal(void)
     if (rc || r.provenance != WAY_ASK_MODEL || (r.flags & WAY_ASK_CUT_LENGTH)) {
         const char *reason = "Provider returned no complete model proposal.";
         if (r.status == WAYLLM_ERR_NOT_CONFIGURED) reason = "AI provider is not configured.";
-        else if (r.status == WAYLLM_ERR_DENIED) reason = "The owner's AI settings deny this request.";
+        else if (r.status == WAYLLM_ERR_DENIED)
+            reason = !strncmp(r.error, "AI is off.", 10) ? "The owner's AI settings deny this request." :
+                                                         "Provider access was denied.";
         else if (r.status == WAYLLM_ERR_TIMEOUT) reason = "The proposal request timed out.";
         else if (r.status == WAYLLM_ERR_QUOTA_EXCEEDED) reason = "The provider token budget was exceeded.";
         fprintf(stderr, "%s\n", reason);

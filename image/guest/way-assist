@@ -13,6 +13,7 @@ import unicodedata
 
 BRIDGE = ('/usr/local/bin/ai', '--assist-propose')
 MAX_PROMPT = 3072
+MAX_REPLY = 1023  # Maximum model text carried by the native broker.
 MAX_STEPS = 3
 MAX_HISTORY = 48
 GUIDANCE = (
@@ -65,6 +66,8 @@ def unique_object(pairs):
 
 
 def response_object(raw):
+    if len(raw) > MAX_REPLY:
+        raise Problem('Provider reply exceeds the broker response limit.')
     try:
         obj = json.loads(raw, object_pairs_hook=unique_object)
     except (UnicodeError, ValueError, RecursionError):
@@ -77,17 +80,17 @@ def response_object(raw):
 def proposal(raw):
     obj = response_object(raw)
     if set(obj) == {'question'}:
-        return line(obj['question'], 280, 'Clarification')
+        return line(obj['question'], MAX_REPLY, 'Clarification')
     if set(obj) != {'summary', 'commands'} or not isinstance(obj['commands'], list):
         raise Problem('Unexpected proposal fields. Nothing was executed.')
-    title = line(obj['summary'], 180, 'Proposal summary')
+    title = line(obj['summary'], MAX_REPLY, 'Proposal summary')
     if not 1 <= len(obj['commands']) <= MAX_STEPS:
         raise Problem('A proposal must contain one to three commands.')
     steps = []
     for item in obj['commands']:
         if not isinstance(item, dict) or set(item) != {'command', 'why'}:
             raise Problem('Unexpected command fields. Nothing was executed.')
-        steps.append((line(item['command'], 320, 'Command'), line(item['why'], 180, 'Explanation')))
+        steps.append((line(item['command'], 320, 'Command'), line(item['why'], MAX_REPLY, 'Explanation')))
     return title, steps
 
 
@@ -101,8 +104,6 @@ def request_model(payload):
     if reply.returncode:
         detail = visible(reply.stderr[:240].decode('utf-8', 'replace').strip())
         raise Problem(f'Provider bridge exited {reply.returncode}.' + (f' {detail}' if detail else ''))
-    if len(reply.stdout) > 4096:
-        raise Problem('The provider reply exceeds the local proposal limit.')
     return reply.stdout
 
 
@@ -196,11 +197,19 @@ class Session:
             self.say('  [Display limit reached; the observation is partial.]')
 
     def evidence(self):
-        self.say('Evidence is optional. Enter text, enter "lines" to select from the latest observation, or press Enter for none.')
+        self.say('Evidence is optional. Type an observation, "lines" for selected output, or "step" for the last command and its outcome. Enter shares none.')
         value = self.answer('Evidence > ')
         if not value:
             return None
-        if value != 'lines':
+        step = None
+        if value == 'step':
+            if not self.last_command or not self.last_action:
+                raise Problem('No command outcome to share in this context.')
+            step = {'source': 'user-selected command outcome', 'outcome': self.last_action}
+            self.say(self.last_action)
+            if not self.output or self.answer('Also select output lines? Type lines or press Enter > ') != 'lines':
+                return step
+        elif value != 'lines':
             return {'source': 'user-entered observation', 'excerpt': line(value, 600, 'Evidence')}
         if not self.output:
             raise Problem('There is no local observation to select.')
@@ -216,7 +225,23 @@ class Session:
         excerpt = '\n'.join(self.output[first-1:last])
         if len(excerpt.encode('utf-8')) > 600 or not excerpt.strip():
             raise Problem('Select a smaller, nonempty excerpt (up to 600 UTF-8 bytes).')
-        return {'source': 'user-selected observation lines', 'excerpt': excerpt}
+        return {**(step or {'source': 'user-selected observation lines'}), 'excerpt': excerpt}
+
+    def choose_folder(self):
+        value = self.answer('Which folder should we work in? Enter keeps the current folder > ')
+        if not value:
+            return
+        name = line(value, 1024, 'Folder')
+        try:
+            path = Path(name).expanduser().resolve(strict=True)
+            os.chdir(path)
+        except (OSError, RuntimeError, ValueError):
+            raise Problem('Could not open that folder with your account.') from None
+        self.cwd = str(path)
+        self.last_command = self.last_action = ''
+        self.output, self.output_partial, self.clarification = [], False, None
+        self.verdict = 'Working folder changed. Check the current state before continuing.'
+        self.record('Working folder: ' + visible(self.cwd))
 
     def new_subgoal(self, value=None):
         if value is None:
@@ -430,13 +455,13 @@ class Session:
             return
         obj = response_object(raw)
         if set(obj) == {'question'}:
-            self.clarify(line(obj['question'], 280, 'Clarification'))
+            self.clarify(line(obj['question'], MAX_REPLY, 'Clarification'))
             return
         if set(obj) != {'check', 'expect', 'why'}:
             raise Problem('Unexpected verification fields. No check ran.')
         command = line(obj['check'], 320, 'Check command')
         expected = line(obj['expect'], 240, 'Expected output line')
-        why = line(obj['why'], 180, 'Check explanation')
+        why = line(obj['why'], MAX_REPLY, 'Check explanation')
         try:
             words = shlex.split(command)
         except ValueError:
@@ -520,6 +545,8 @@ class Session:
                     self.plan('delegated')
                 elif action == 'approve-plan':
                     self.plan('ordinary-plan')
+                elif action in ('folder', 'choose folder'):
+                    self.choose_folder()
                 elif action == 'subgoal':
                     self.new_subgoal()
                 elif action == 'manual':
@@ -546,7 +573,7 @@ class Session:
                     self.say('Latest local action: ' + self.last_action)
                 self.say(self.verdict)
                 action = self.answer('What next? Enter a new task in plain English, or plan / delegate / approve-plan / '
-                                     'subgoal / manual / verify / status / quit > ')
+                                     'subgoal / folder / manual / verify / status / quit > ')
                 action = aliases.get(action.lower(), action)
             except (EOFError, KeyboardInterrupt):
                 break

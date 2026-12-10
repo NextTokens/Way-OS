@@ -68,6 +68,46 @@ class Fixture:
 
 
 class SessionTests(unittest.TestCase):
+    def test_selected_step_includes_status_and_only_selected_output(self):
+        f = Fixture(['step', 'lines', '2'], outcomes=[(1, 'private\nshare this')])
+        f.session.execute('Guided', 'test -f result', False)
+        evidence = f.session.evidence()
+        self.assertIn('exit 1', evidence['outcome'])
+        self.assertIn('test -f result', evidence['outcome'])
+        self.assertEqual(evidence['excerpt'], 'share this')
+        self.assertNotIn('private', str(evidence))
+
+    def test_changing_folder_clears_previous_evidence_without_running_anything(self):
+        original = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                f = Fixture([folder, 'step'])
+                f.session.last_command = 'old'
+                f.session.observe('old evidence')
+                f.session.choose_folder()
+                self.assertEqual(f.session.cwd, os.path.realpath(folder))
+                self.assertFalse(f.session.output or f.ran or f.sent)
+                with self.assertRaisesRegex(Problem, 'No command outcome'):
+                    f.session.evidence()
+        finally:
+            os.chdir(original)
+
+    def test_display_prose_can_use_the_broker_reply_budget(self):
+        prose = 'Description of the observation. ' * 12
+        f = Fixture(['', 'send', 'decline'], {
+            'summary': prose, 'commands': [{'command': 'pwd', 'why': prose}]})
+        f.session.plan('guided')
+        self.assertFalse(f.ran)
+        f = Fixture(['', 'send', ''], {'question': prose})
+        f.session.plan('guided')
+        self.assertFalse(f.ran)
+        f = Fixture(['', 'send', ''], {'check': 'pwd', 'expect': '/work', 'why': prose})
+        f.session.proposed_check()
+        self.assertFalse(f.ran)
+        f = Fixture(['', 'send'], {'question': 'x' * 1024})
+        with self.assertRaisesRegex(Problem, 'broker response limit'):
+            f.session.plan('guided')
+
     def test_send_decline_keeps_everything_local(self):
         f = Fixture(['private sample', 'no'])
         f.session.plan('guided')

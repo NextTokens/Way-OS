@@ -66,8 +66,14 @@ const wordmark = '/usr/share/waylinux/signature/WayOS-on-dark.svg';
 if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     // This setup surface has a fixed dark background, before a user chooses a theme.
     const pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(wordmark, 160, 55, true);
-    const wordmarkImage = new Gtk.Image({paintable: Gdk.Texture.new_for_pixbuf(pixels),
-        pixel_size: 160, halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
+    // Draw at native size in a wide slot; Gtk.Image reserves a square even for a wordmark.
+    const wordmarkImage = new Gtk.DrawingArea({content_width: 160, content_height: 55,
+        halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
+    wordmarkImage.set_draw_func((_area, cr, width, height) => {
+        Gdk.cairo_set_source_pixbuf(cr, pixels,
+            (width - pixels.get_width()) / 2, (height - pixels.get_height()) / 2);
+        cr.paint();
+    });
     wordmarkImage.update_property([Gtk.AccessibleProperty.LABEL], [systemName]);
     box.append(wordmarkImage);
 }

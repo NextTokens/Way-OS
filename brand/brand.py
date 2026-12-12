@@ -103,6 +103,8 @@ def conf(path=HERE / 'brand.conf', base=None):
         if not re.fullmatch(r'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?', home):
             raise ValueError('WL_HOME_URL is not a plain https address')
         values['HOME_URL'] = home.rstrip('/')
+    # Older image definitions supplied a separate, more precise IMAGE_VERSION.
+    values.setdefault('IMAGE_VERSION', values['VERSION_ID'])
     values['VERSION'] = f"{values['VERSION_ID']} {values['VARIANT']}"
     values['PRETTY_NAME'] = f"{values['NAME']} {values['VERSION']}"
     for key in ('DOCUMENTATION', 'SUPPORT', 'BUG_REPORT', 'PRIVACY_POLICY'):
@@ -364,20 +366,20 @@ def splash_tree(root, values, logo):
 
 def copyright_text(values, kind, base):
     head = ('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
-            f"Upstream-Name: {values['COPYRIGHT_UPSTREAM_NAME']}\nSource: {values['HOME_URL']}\n\n")
+            f"Upstream-Name: {values['NAME']}\nSource: {values['HOME_URL']}\n\n")
     if kind == 'brand':
         return head + (
-            'Files: *\nCopyright: The WayLinux project\nLicense: LicenseRef-waylinux-brand-proposed\n'
+            f"Files: *\nCopyright: {values['VENDOR_NAME']}\nLicense: LicenseRef-waylinux-brand-proposed\n"
             " The terms of the brand's own artwork are not settled. Proposed, not yet confirmed\n"
             ' by the owner: CC BY-SA 4.0 for the wallpaper and decorative artwork, and the logo\n'
             " and wordmark reserved, usable under the project's trademark policy. Until the\n"
             ' owner confirms, all rights are reserved.\n' + (
                 '\nFiles: usr/share/plymouth/themes/waylinux/waylinux.script\n'
-                'Copyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
-                ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n'
+                f"Copyright: {values['VENDOR_NAME']}\nLicense: GPL-3.0-or-later\n"
+                f" On {values['NAME']} systems the full text is in /usr/share/common-licenses/GPL-3.\n"
                 if BASES[base]['splash'] else ''))
-    return head + ('Files: *\nCopyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
-                   ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
+    return head + (f"Files: *\nCopyright: {values['VENDOR_NAME']}\nLicense: GPL-3.0-or-later\n"
+                   f" On {values['NAME']} systems the full text is in /usr/share/common-licenses/GPL-3.\n")
 
 
 # Where waylinux-base-files keeps its identity files when it diverts without rename: the live

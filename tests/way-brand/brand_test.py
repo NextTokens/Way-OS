@@ -60,8 +60,20 @@ def signature_artwork(tree, icon):
         check(f'original-{vector.stem}', (signature / vector.name).read_bytes() == vector.read_bytes())
     symbol = (signature / 'WayOS-symbol.svg').read_bytes()
     symbol_path = ET.fromstring(symbol).find('{*}path')
-    check('native-about-symbol', (tree / brand.ABOUT_EMBLEM.lstrip('/')).read_bytes() == symbol)
-    check('compact-symbol', (tree / f'usr/share/icons/hicolor/scalable/apps/{icon}.svg').read_bytes() == symbol)
+    emblem = ET.parse(tree / brand.ABOUT_EMBLEM.lstrip('/')).getroot()
+    original = ET.fromstring(symbol)
+    check('native-about-sized-symbol', (emblem.get('width'), emblem.get('height')) == ('128', '70')
+          and emblem.get('viewBox') == original.get('viewBox')
+          and emblem.find('{*}path').attrib == symbol_path.attrib)
+    for label, path in (('icon', f'usr/share/icons/hicolor/scalable/apps/{icon}.svg'),
+                        ('pixmap', f'usr/share/pixmaps/{icon}.svg')):
+        canvas = ET.parse(tree / path).getroot()
+        nested = canvas.find('{*}svg')
+        check(f'compact-{label}-square-vector', canvas.get('viewBox') == '0 0 64 64'
+              and (canvas.get('width'), canvas.get('height')) == ('64', '64')
+              and (nested.get('width'), nested.get('height')) == ('64', '64')
+              and nested.get('viewBox') == original.get('viewBox')
+              and nested.find('{*}path').attrib == symbol_path.attrib)
     # At 16px the olive symbol retains both its aspect and empty space above and below.
     with Image.open(tree / f'usr/share/icons/hicolor/16x16/apps/{icon}.png') as smallest:
         ink = smallest.getchannel('A').point(lambda a: 255 if a >= 128 else 0).getbbox()

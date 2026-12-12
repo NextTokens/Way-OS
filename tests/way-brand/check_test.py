@@ -189,7 +189,7 @@ def debian_root():
         f"etc/dpkg/origins/{values['ID']}": brand.origins(values),
         'usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg': brand.source('logo', values),
         'usr/share/pixmaps/waylinux-logo-text-dark.svg': brand.source('signature', values, 'dark'),
-        brand.ABOUT_EMBLEM.lstrip('/'): brand.source('logo', values),
+        brand.ABOUT_EMBLEM.lstrip('/'): brand.signature_at_size(brand.source('logo', values), 128, 70),
         'usr/share/backgrounds/waylinux/waylinux-dark.png': b'\x89PNG dark',
         'usr/share/backgrounds/waylinux/waylinux-light.png': b'\x89PNG light',
         'usr/share/gnome-background-properties/waylinux.xml': brand.background_properties(values),
@@ -459,6 +459,7 @@ def debian_cases(work):
     case('debian-brand-path', 'brand', 'path', root={'usr/share/desktop-base/active-theme/info': 'x\n'})
     about = brand.ABOUT_EMBLEM.lstrip('/')
     case('debian-about-emblem-missing', 'brand', 'about-emblem', drop=[about])
+    case('debian-about-emblem-unscaled', 'brand', 'about-emblem', root={about: brand.source('logo', values)})
     case('debian-about-emblem-other-art', 'brand', 'about-emblem', root={about: '<svg/>'})
     case('debian-about-emblem-extra-vendor-file', 'brand', 'about-emblem',
          root={'usr/share/icons/vendor/scalable/emblems/other.svg': '<svg/>'})

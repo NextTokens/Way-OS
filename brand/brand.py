@@ -330,12 +330,17 @@ def signature_image(name, size):
     return canvas
 
 
-def login_signature(svg_text):
-    """GDM loads the file at its native size. Keep the original artwork and viewBox."""
-    def dimensions(match):
-        width, height = map(int, match.groups())
-        return f'width="{round(64 * width / height)}" height="64"'
-    return re.sub(r'width="(\d+)" height="(\d+)"', dimensions, svg_text, count=1)
+def signature_at_size(text, width, height):
+    """Set consumer size while preserving the source viewBox and every drawn path."""
+    return re.sub(r'width="\d+" height="\d+"', f'width="{width}" height="{height}"', text, count=1)
+
+
+def square_symbol(text):
+    # St.Icon can request a square allocation regardless of intrinsic SVG aspect.
+    # A nested viewport preserves the original symbol's aspect inside that square.
+    inner = signature_at_size(text, 64, 64)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+            + inner + '</svg>\n')
 
 
 def brand_tree(root, values, base):
@@ -347,10 +352,10 @@ def brand_tree(root, values, base):
     for size in ICON_SIZES:
         data = png_bytes(signature_image('WayOS-symbol', (size, size)))
         write(root, f'/usr/share/icons/hicolor/{size}x{size}/apps/{name}.png', data)
-    for icon, text in ((name, logo), (f'{name}-text', light_mark), (f'{name}-text-dark', dark_mark)):
+    for icon, text in ((name, square_symbol(logo)), (f'{name}-text', light_mark), (f'{name}-text-dark', dark_mark)):
         write(root, f'/usr/share/icons/hicolor/scalable/apps/{icon}.svg', text)
         if icon == f'{name}-text-dark':
-            text = login_signature(text)
+            text = signature_at_size(text, 274, 64)
         write(root, f'/usr/share/pixmaps/{icon}.svg', text)
     write(root, f'/usr/share/pixmaps/{name}.png', png_bytes(signature_image('WayOS-symbol', (256, 256))))
     for variant in ('dark', 'light'):
@@ -360,7 +365,8 @@ def brand_tree(root, values, base):
     write(root, '/usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override', gschema_override(values, base))
     if base == 'debian':
         # Debian GNOME Settings compiles the same emblem filename for both color schemes.
-        write(root, ABOUT_EMBLEM, logo)
+        # GtkPicture cannot shrink: set its natural size for the smallest desktop.
+        write(root, ABOUT_EMBLEM, signature_at_size(logo, 128, 70))
         vendor_logos(root)
     if BASES[base]['splash']:
         splash_tree(root, values)

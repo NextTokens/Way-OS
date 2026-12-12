@@ -626,7 +626,8 @@ def debian_about_emblem(image):
             return False
         folder = entry
     emblem = image.lookup('root', folder, follow=False)
-    expected = (brand_conf.SIGNATURE / 'WayOS-symbol.svg').read_bytes()
+    symbol = (brand_conf.SIGNATURE / 'WayOS-symbol.svg').read_text()
+    expected = brand_conf.signature_at_size(symbol, 128, 70).encode()
     return (emblem is not None and stat.S_ISREG(emblem.mode) and emblem.size == len(expected)
             and image.data('root', folder, len(expected)) == expected)
 

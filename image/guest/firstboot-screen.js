@@ -66,11 +66,10 @@ const wordmark = '/usr/share/waylinux/signature/WayOS-on-dark.svg';
 if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     // This setup surface has a fixed dark background, before a user chooses a theme.
     const pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(wordmark, 160, 55, true);
-    const picture = new Gtk.Picture({paintable: Gdk.Texture.new_for_pixbuf(pixels),
-        content_fit: Gtk.ContentFit.CONTAIN, width_request: 160, height_request: 55,
-        halign: Gtk.Align.CENTER, can_shrink: true});
-    picture.update_property([Gtk.AccessibleProperty.LABEL], [systemName]);
-    box.append(picture);
+    const wordmarkImage = new Gtk.Image({paintable: Gdk.Texture.new_for_pixbuf(pixels),
+        pixel_size: 160, halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
+    wordmarkImage.update_property([Gtk.AccessibleProperty.LABEL], [systemName]);
+    box.append(wordmarkImage);
 }
 box.append(label('First-boot setup', ['title']));
 box.append(label('Create the local login wayuser. No password is supplied with this image.\n' +

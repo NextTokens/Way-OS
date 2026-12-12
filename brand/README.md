@@ -104,6 +104,7 @@ screen's logo) and must.
 ## What waits for the owner
 
 The logo concept and palette (A and the palette are built), the asset terms above, the project's
-home address (`HOME_URL`; today the repository's planned public address, where nothing is
-published yet; the vendor record's `Vendor-URL` and `Bugs` follow it), the attribution wording in
+home address (the default URL in shipped copyright notices redirects to the
+[canonical repository](https://github.com/NextTokens/Way-OS); the vendor record's
+`Vendor-URL` and `Bugs` follow it), the attribution wording in
 `/etc/motd`. See the investigation's section 6.

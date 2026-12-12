@@ -2,11 +2,15 @@
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub's private vulnerability reporting: open this repository's
-**Security** tab and choose **Report a vulnerability**. The report reaches the maintainers
-directly and stays private; please use it instead of a public issue, and keep the details out
-of issues, pull requests and commit messages until the fix is published. A monitored role
-e-mail address for security reports will be added to this section when it has been assigned.
+If the repository’s [security advisories](https://github.com/NextTokens/Way-OS/security/advisories)
+page offers **Report a vulnerability**, use that form to contact the maintainers
+privately. GitHub offers this feature on public repositories that have enabled it.
+This project has not yet published a monitored security email address.
+
+If the button is unavailable, ask a maintainer for a private contact. If you
+only have access to the [issue tracker](https://github.com/NextTokens/Way-OS/issues),
+post only “How can I contact a maintainer privately about security?” Wait for
+the private channel before sharing technical details, logs or a reproducer.
 
 ## Supported versions
 
@@ -15,7 +19,7 @@ The project has not made its first release. Until it has, the honest table is sh
 | Version | Supported |
 |---|---|
 | Tip of `main` | Yes. Fixes land here first, each with a regression test. |
-| The newest published preview image | Yes, until a newer preview replaces it. A preview is a preview: it is not to be relied on, and no preview is a supported release. None is published yet: downloadable images wait for the verified build based on Debian 13 (`docs/DECISIONS.md`, decision 14). |
+| Preview images | There is no public preview disk or supported release. Reports about a privately supplied development image should identify its manifest or source revision. |
 | Any older commit, and replaced previews | No. |
 
 There are no stable branches and no backports yet: a fix is written once, on `main`, with a

@@ -1,14 +1,13 @@
-# Contributing to waylinux
+# Contributing to Way-OS
 
-waylinux is a Linux fork that governs AI agents from the kernel. Read `README.md` first (what
-the system is, what it is not yet, how to build it and run a first guest), then `docs/PLAN.md`
-(why it is built this way) and `docs/ROADMAP.md` (what stands between today and a first
-release). The interface documents under `docs/interfaces/` are the contracts the code and the
-tests are held to.
+The [README](README.md#to-a-first-passing-guest) covers building a first guest.
+Read the [design](docs/PLAN.md), [release roadmap](docs/ROADMAP.md) and
+[interface contracts](docs/interfaces/) for the area you want to change.
+Use the [security policy](SECURITY.md) for anything that needs private handling.
 
 ## Proposing a change
 
-- For anything larger than a fix, open an issue first and say what you want to change and
+- For anything larger than a fix, open a [project issue](https://github.com/NextTokens/Way-OS/issues) first and say what you want to change and
   why, so that the approach can be agreed before the work.
 - Send the change as a pull request against `main`, one topic per request, from a branch of
   your own. Say in the description what you changed and exactly which checks you ran, with
@@ -35,7 +34,7 @@ tests are held to.
 
 ## How contributions are licensed
 
-waylinux has no single licence: each file carries a licence line, and `docs/LICENSING.md` says
+waylinux has no single licence: the [component licensing table](docs/LICENSING.md) says
 which component has which. These are the inbound terms of decision 11 of `docs/DECISIONS.md`;
 decision 12 there is why the interface headers are Apache-2.0.
 

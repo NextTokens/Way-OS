@@ -4,8 +4,19 @@
 investigation (section 4.6). It takes effect only when the project's owner confirms it, and the
 name search and any registration are separate decisions. It is not legal advice. "WayLinux" is the
 project's working name, not its settled public name (decision 13 of `docs/DECISIONS.md`): the
-owner's target for the public name is "Way-OS", the name search has not been done yet, and where
+owner's target for the public name is "Way-OS", formal clearance remains open, and where
 this draft says "WayLinux" it means the working name.
+
+## Preliminary name check
+
+On 12 December 2026, Shenzhen Wayos Technology used “WayOS” for networking
+products, including router firmware. The proposed name needs review in light of
+that existing use. [Company site](https://wayos.com/en) · [Router firmware](https://www.wayos.cn/luyougujian/)
+
+The [earlier WayOS project](https://way-os.com/) describes an operating system
+built from scratch. This repository contains a Linux fork with Debian user space.
+The observations establish existing use. Public naming and trademark clearance
+remain open.
 
 ## What the marks are
 

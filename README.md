@@ -1,14 +1,27 @@
-# waylinux
+# Way-OS
 
-A Linux fork that carries the work of two earlier operating-system projects into a mature
-kernel: models as kernel-governed resources, memory the kernel can share and reclaim for AI
-workloads, agents governed from below with consent tokens and a tamper-evident audit trail,
-and small learned policies inside the kernel. The plan is `docs/PLAN.md`; the road to the first
-release is `docs/ROADMAP.md`.
+Way-OS is an experimental Debian 13 system for x86-64 virtual machines. It adds
+a Linux security module that enforces an agent’s permissions, a trusted screen
+for approving specific actions, and an audit trail for checking what happened.
+The kernel also manages memory for model data and can run small integer models.
+In the terminal assistant, describe a task in your own words. Your configured
+provider proposes shell commands that you can review, edit or decline before the
+guest runs them. [Terminal assistant guide](docs/preview-guide.md#work-on-a-task-in-terminal)
 
-**Status:** the governance work is proven in virtual machines only. Nothing has run on real
-hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
-`docs/ROADMAP.md` lists what stands between today and a first release.
+The source and guest still use the working name **WayLinux**.
+
+**Alpha status.** Development images have booted and been tested in QEMU/KVM.
+There is no public preview disk, stable release, supported hardware install or
+in-place update. The test-signed images use development keys.
+[Verified results](docs/STATUS.md) · [Known limits](docs/LIMITATIONS.md) · [Release roadmap](docs/ROADMAP.md)
+
+- **Build from source.** Start with the [host requirements](#what-a-machine-needs)
+  and [first guest](#to-a-first-passing-guest). To build the desktop disk, follow
+  the [standard image recipe](docs/interfaces/way-image.md#build-install-and-run).
+- **Already have a test-signed bundle?** [Verify and boot the VM](docs/preview-vm.md),
+  then follow the [first-use guide](docs/preview-guide.md).
+- **Contribute or report an issue.** See [Contributing](CONTRIBUTING.md) for ordinary
+  changes and [Security](SECURITY.md) for a private disclosure route.
 
 **The base distribution is *Debian* 13, and it is the only one supported** (decision 10). The
 test instance (`tools/instance/debian/`, `docs/interfaces/way-instance.md`, "Bases"), the kernel
@@ -32,7 +45,7 @@ demonstration of the default build, tests and boots of every supported variant i
 *Debian* 13 virtual machine (`tools/debvm/README.md`). Until both have passed, nothing here claims
 the move is complete, and a result this tree states as shown on the old base is not yet claimed
 for *Debian*. No image is offered for download: downloadable images wait for that verified build
-(decision 14). The hosted checks (`.github/workflows/host.yml`, "Checks on every push" below) run
+(decision 14). The hosted checks (`.github/workflows/host.yml`, [Hosted checks](#hosted-checks) below) run
 their jobs in a digest-pinned *Debian* 13 container and are dormant until the clean *Debian* 13
 demonstration, when decision 23 activates them.
 
@@ -85,14 +98,16 @@ The governance work is mature inside virtual machines: the security module, cons
 audit chain, the decision core, the engine and the model store are merged, and five red-team
 batteries attack them: they are run by hand before a change to the kernel or its tests is
 merged and at each integration of a batch of changes (the automatic checks run no guest).
-The installable-system side has barely started: the product kernel is configured for virtual machines, nothing has run on real hardware, there is
-no update mechanism, and the images are signed with test keys. The owner tested live OpenAI replies in Ask Way and the `ai` command on an engineering VM.
+The product kernel targets virtual machines. A test-signed engineering image reached the
+graphical desktop on first and returning boots. Hardware installation and in-place upgrades
+remain future work. The owner tested live OpenAI replies in Ask Way and the `ai` command on an
+engineering VM.
 Provider replies are labelled `[AI MODEL/UNVALIDATED]`. Automated provider tests use a local stand-in. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
 stands between today and a first release. The security model (who acts, which boundaries the
 kernel and the services enforce, what each one does not promise, and what the preview must not
 be relied on for) is the [security model](docs/SECURITY-MODEL.md). What the system does not protect is stated plainly
 in `docs/LIMITATIONS.md`; the security review records are indexed in `docs/review/README.md`;
-and security reports go through the private channel in `SECURITY.md`.
+and the [security policy](SECURITY.md) explains how to reach a maintainer privately.
 
 ### What a machine needs
 
@@ -119,9 +134,12 @@ and security reports go through the private channel in `SECURITY.md`.
 
 ### To a first passing guest
 
-From a fresh clone:
+Clone the canonical repository and run these commands as an ordinary user on the
+host described above. The last command boots a small development guest.
 
 ```sh
+git clone https://github.com/NextTokens/Way-OS.git
+cd Way-OS
 sh tools/fetch-toolroot.sh          # build tools, unpacked under local/ (no root)
 python3 tools/materialize-kernel.py # the pinned kernel checkout and commit, under linux/
 sh tools/instance/fetch-image.sh    # the pinned Debian 13 cloud image, verified
@@ -161,7 +179,7 @@ interface documents. For a guest of your own: `sh tools/kernel-variant.sh dev` (
 Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a BusyBox guest;
 `WL_GUEST_PAYLOAD` adds a test) and `sh tools/run-vm.sh`.
 
-### Checks on every push
+### Hosted checks
 
 `.github/workflows/host.yml` holds the hosted checks, with read-only access and no secrets.
 The sanitized source history is pushed, but GitHub Actions is switched off on the repository, so
@@ -270,4 +288,7 @@ The kernel as a whole is GPL-2.0-only. The scheduler BPF programs and loader
 are also GPL-2.0-only. Separate project-owned user-space code is
 GPL-3.0-or-later where eligible. Imported assets and third-party material
 keep their own terms. See [the component table](docs/LICENSING.md) and
-[provenance inventory](docs/PROVENANCE.md) before reusing a component.
+[provenance inventory](docs/PROVENANCE.md) before reusing a component. The
+[service interface headers](docs/LICENSING.md) use Apache-2.0. The project
+currently reserves rights to its [brand artwork](brand/README.md). See also
+[COPYING](COPYING), [licence texts](LICENSES/) and [notices](NOTICE).

@@ -1,8 +1,8 @@
 # waylinux: the road to the first release
 
 This document organises the work around one aim: **a first release that a person outside the
-project can install and rely on.** `PLAN.md` says what the system is and why it is built this
-way; this file says what stands between today and that release. `STATUS.md` says where each
+project can install and rely on.** The [design](PLAN.md) explains why it is built this
+way. This roadmap lists the remaining work. The [status record](STATUS.md) shows where each
 goal stands this week.
 
 Two rules hold throughout. A goal or a stage is closed only when its exit condition is *shown
@@ -10,16 +10,16 @@ working*, never when it is asserted. And nothing in this document, the repositor
 project board contains personal data, machine details or the details of a weakness that is
 not yet fixed.
 
-The same items, with their current state, are on the project board:
-<https://github.com/users/NextTokens/projects/4>.
+The tables below list the items and their state for readers of this repository.
+Collaborators with access can also use the [project board](https://github.com/users/NextTokens/projects/4).
 
 ## Where the project stands
 
 The governance work is mature inside virtual machines: the security module, consent, the audit
 chain, the decision core, the engine and the model store are merged, hardened and attacked by
 five red-team batteries before every kernel change is merged. The installable-system side is
-young: a preview for virtual machines exists, nothing has run on real hardware, there is no
-update mechanism, and the images are signed with test keys.
+young. Development images run in x86-64 virtual machines. Secure Boot previews use
+test keys. There is no public disk download, supported hardware installation or update channel.
 
 The base distribution is Debian 13, the only one supported (decided 2026-11-19, see
 `DECISIONS.md`). The tree builds and tests on Debian 13 alone: the test instance, with its package
@@ -38,7 +38,7 @@ the clean Debian 13 demonstration, when decision 23 activates them.
 
 ### 0 Public source
 
-The repository is public and anyone with a KVM machine can build the system and run the guest suites.
+The target is a publicly visible source repository from which a contributor with a supported KVM host can build the system and run the guest suites.
 
 **Exit condition.** The publish-safety audit is clean and the source is pushed; licence texts and notices are at the root; a security policy with a contact is published; the README serves a reader outside the project; the host-side checks run on every push.
 

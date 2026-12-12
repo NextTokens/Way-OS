@@ -459,7 +459,8 @@ def debian_cases(work):
     case('debian-brand-path', 'brand', 'path', root={'usr/share/desktop-base/active-theme/info': 'x\n'})
     about = brand.ABOUT_EMBLEM.lstrip('/')
     case('debian-about-emblem-missing', 'brand', 'about-emblem', drop=[about])
-    case('debian-about-emblem-unscaled', 'brand', 'about-emblem', root={about: brand.source('logo', values)})
+    case('debian-about-emblem-unscaled', 'brand', 'about-emblem',
+         root={about: (brand.SIGNATURE / 'WayOS-symbol.svg').read_bytes()})
     case('debian-about-emblem-other-art', 'brand', 'about-emblem', root={about: '<svg/>'})
     case('debian-about-emblem-extra-vendor-file', 'brand', 'about-emblem',
          root={'usr/share/icons/vendor/scalable/emblems/other.svg': '<svg/>'})

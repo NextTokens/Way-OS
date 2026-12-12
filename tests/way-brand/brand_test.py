@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'brand'))
 import brand  # noqa: E402
-import svg  # noqa: E402
 
 BUILD = 'a' * 40
 failures = []
@@ -55,29 +54,40 @@ def one_place(values):
     check('one-place-version', holders == [], 'git grep gave no answer' if holders is None else ', '.join(holders))
 
 
-def sixteen_pixels(png):
-    """The 16 px mark keeps two Cobalt posts apart from the Lumen waypoint."""
-    image = Image.open(png).convert('RGB')
-    cobalt, lumen = svg.colour(brand.conf()['COBALT']), svg.colour(brand.conf()['LUMEN'])
-    near = lambda p, c: max(abs(a - b) for a, b in zip(p, c)) <= 40
-    column = lambda x, c: sum(near(image.getpixel((x, y)), c) for y in range(16))
-    posts = [x for x in range(16) if column(x, cobalt) >= 6]
-    way = [x for x in range(16) if column(x, lumen) >= 4]
-    left, right = [x for x in posts if x < 8], [x for x in posts if x >= 8]
-    gaps = left and way and right and max(left) < min(way) - 1 and max(way) < min(right) - 1
-    return bool(left and right and way and gaps), f'posts={posts} waypoint={way}'
-
-
-def wordmark_letters(path):
-    """Sample the O ring and the upper-left/lower-right turns and middle of the S."""
-    with Image.open(path) as image:
-        alpha = image.convert('RGBA').getchannel('A')
-        if alpha.size != (215, 64):
-            return False
-        ink = ((170, 21), (161, 32), (179, 32), (170, 43),
-               (198, 21), (191, 26), (198, 32), (206, 38), (198, 43))
-        clear = ((170, 32), (185, 32), (204, 27), (193, 36))
-        return all(alpha.getpixel(p) >= 128 for p in ink) and all(alpha.getpixel(p) < 64 for p in clear)
+def signature_artwork(tree, icon):
+    signature = tree / 'usr/share/waylinux/signature'
+    for vector in brand.SIGNATURE.glob('*.svg'):
+        check(f'original-{vector.stem}', (signature / vector.name).read_bytes() == vector.read_bytes())
+    symbol = (signature / 'WayOS-symbol.svg').read_bytes()
+    symbol_path = ET.fromstring(symbol).find('{*}path')
+    check('native-about-symbol', (tree / brand.ABOUT_EMBLEM.lstrip('/')).read_bytes() == symbol)
+    check('compact-symbol', (tree / f'usr/share/icons/hicolor/scalable/apps/{icon}.svg').read_bytes() == symbol)
+    # At 16px the olive symbol retains both its aspect and empty space above and below.
+    with Image.open(tree / f'usr/share/icons/hicolor/16x16/apps/{icon}.png') as smallest:
+        ink = smallest.getchannel('A').point(lambda a: 255 if a >= 128 else 0).getbbox()
+        check('compact-symbol-proportions', ink == (1, 3, 15, 11))
+    for mode, suffix, ink in (('light', '', '#191C20'), ('dark', '-dark', '#F7F8F4')):
+        combined = (signature / f'WayOS-logo-on-{mode}.svg').read_bytes()
+        hicolor = tree / f'usr/share/icons/hicolor/scalable/apps/{icon}-text{suffix}.svg'
+        check(f'theme-{mode}-combined', hicolor.read_bytes() == combined)
+        combo = ET.fromstring(combined)
+        word = ET.parse(signature / f'WayOS-wordmark-on-{mode}.svg').getroot()
+        check(f'theme-{mode}-forms', symbol_path.get('fill') == '#808A26'
+              and combo.find('{*}path').get('d') == symbol_path.get('d')
+              and word.find('{*}path') is None
+              and ET.tostring(word.find('{*}g')) == ET.tostring(combo.find('{*}g'))
+              and any(element.get('fill') == ink for element in word.iter()))
+    vendor = tree / brand.VENDOR_LOGOS.lstrip('/')
+    combined = signature / 'WayOS-logo-on-dark.svg'
+    check('vendor-combined', (vendor / 'logo-text.svg').read_bytes() == combined.read_bytes())
+    original = ET.parse(combined).getroot()
+    login = ET.parse(tree / f'usr/share/pixmaps/{icon}-text-dark.svg').getroot()
+    check('login-64px-vector', (login.get('width'), login.get('height')) == ('274', '64')
+          and login.get('viewBox') == original.get('viewBox')
+          and [ET.tostring(e) for e in login] == [ET.tostring(e) for e in original])
+    with Image.open(vendor / 'logo-text-64.png') as banner:
+        ink = banner.getchannel('A').point(lambda a: 255 if a >= 128 else 0).getbbox()
+        check('vendor-64px-signature-proportions', banner.size == (274, 64) and ink == (8, 8, 266, 56))
 
 
 def scratch_root(scratch, tools):
@@ -201,18 +211,7 @@ def artwork(staging, values, env):
     for size in brand.ICON_SIZES:
         png = tree / f'usr/share/icons/hicolor/{size}x{size}/apps/{values["LOGO"]}.png'
         check(f'icon-{size}', png.exists() and Image.open(png).size == (size, size))
-    ok, detail = sixteen_pixels(tree / f'usr/share/icons/hicolor/16x16/apps/{values["LOGO"]}.png')
-    check('icon-16-legible', ok, detail)
-    for name in (values['LOGO'], f'{values["LOGO"]}-text', f'{values["LOGO"]}-text-dark'):
-        text = (tree / f'usr/share/icons/hicolor/scalable/apps/{name}.svg').read_text()
-        body = re.sub(r'<!--.*?-->', '', text, flags=re.S)
-        check(f'outlined-{name}', '<text' not in body and 'font' not in body.lower() and '@' not in body)
-        svg.Drawing(text)
-        check(f'accessible-name-{name}', ET.fromstring(text).findtext('{*}title') == values['NAME'])
-    vendor = tree / brand.VENDOR_LOGOS.lstrip('/')
-    check('drawn-wordmark-os', wordmark_letters(vendor / 'logo-text-64.png'))
-    check('login-wordmark-matches-vendor', (tree / f'usr/share/pixmaps/{values["LOGO"]}-text-dark.svg').read_bytes()
-          == (vendor / 'logo-text.svg').read_bytes())
+    signature_artwork(tree, values['LOGO'])
     backgrounds = ET.parse(tree / 'usr/share/gnome-background-properties/waylinux.xml')
     check('wallpaper-display-names', [name.text for name in backgrounds.findall('wallpaper/name')] ==
           [values['NAME'], values['NAME'] + ' Night'])
@@ -245,7 +244,7 @@ def artwork(staging, values, env):
         version = subprocess.check_output(['dpkg-deb', '-f', str(staging / (package + '.deb')), 'Version'],
                                           text=True).strip()
         check(f'package-preview-version-{package}', version == release_number and
-              subprocess.run(['dpkg', '--compare-versions', version, 'gt', '0.1.0']).returncode == 0)
+              subprocess.run(['dpkg', '--compare-versions', version, 'gt', '0.2.0']).returncode == 0)
         notice = (staging / package / 'usr/share/doc' / package / 'copyright').read_text().splitlines()
         check(f'package-upstream-{package}', f"Upstream-Name: {values['NAME']}" in notice and
               f"Copyright: {values['VENDOR_NAME']}" in notice)

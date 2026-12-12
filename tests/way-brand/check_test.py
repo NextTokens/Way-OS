@@ -188,7 +188,8 @@ def debian_root():
         'etc/dpkg/origins/debian': DEBIAN_ORIGIN,
         f"etc/dpkg/origins/{values['ID']}": brand.origins(values),
         'usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg': brand.source('logo', values),
-        'usr/share/pixmaps/waylinux-logo-text-dark.svg': brand.source('wordmark', values, 'dark'),
+        'usr/share/pixmaps/waylinux-logo-text-dark.svg': brand.source('signature', values, 'dark'),
+        brand.ABOUT_EMBLEM.lstrip('/'): brand.source('logo', values),
         'usr/share/backgrounds/waylinux/waylinux-dark.png': b'\x89PNG dark',
         'usr/share/backgrounds/waylinux/waylinux-light.png': b'\x89PNG light',
         'usr/share/gnome-background-properties/waylinux.xml': brand.background_properties(values),
@@ -456,6 +457,13 @@ def debian_cases(work):
              'Components: main\nEnabled: no\n',
          'etc/apt/sources.list': '# deb http://archive.ubuntu.com/ubuntu resolute main\n'})
     case('debian-brand-path', 'brand', 'path', root={'usr/share/desktop-base/active-theme/info': 'x\n'})
+    about = brand.ABOUT_EMBLEM.lstrip('/')
+    case('debian-about-emblem-missing', 'brand', 'about-emblem', drop=[about])
+    case('debian-about-emblem-other-art', 'brand', 'about-emblem', root={about: '<svg/>'})
+    case('debian-about-emblem-extra-vendor-file', 'brand', 'about-emblem',
+         root={'usr/share/icons/vendor/scalable/emblems/other.svg': '<svg/>'})
+    case('debian-about-emblem-link', 'brand', 'about-emblem', drop=[about],
+         links=[(about, '/usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg')])
     case('debian-brand-logo-file', 'brand', 'path', root={'usr/share/pixmaps/debian-security.png': b'\x89PNG'})
     case('debian-brand-debconf-logo', 'brand', 'path', root={'usr/share/pixmaps/debian-logo.png': b'\x89PNG'})
     case('debian-identity-keyfile-value', 'identity', 'shown-name', root={'etc/dconf/db/local.d/60-x':

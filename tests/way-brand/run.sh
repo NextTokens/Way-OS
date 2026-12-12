@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Host tests of the WayLinux brand: the brand package, the walk detectors on new pictures and
+# Host tests of the WayOS brand: the brand package, the walk detectors on new pictures and
 # the build-time brand check on stand-in disks. No image, no guest. With a built image as the
 # first argument, the brand check is also run on it (enforced as the image builders do).
 #

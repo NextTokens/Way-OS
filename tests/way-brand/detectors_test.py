@@ -105,7 +105,7 @@ def old_evidence():
         yield path, result.stdout
 
 
-def judge_folder(folder, user, failures, label):
+def judge_folder(folder, user, failures, label, host=None):
     for name, (want_desktop, want_terminal) in NAMED.items():
         path = folder / f'{name}.png'
         if not path.exists():
@@ -123,7 +123,7 @@ def judge_folder(folder, user, failures, label):
             print(f'detector {label}-{name}-terminal: SKIP (the image\'s UI font is not given; '
                   f'set WL_BRAND_FONT to the font a walk dumped)')
             continue
-        check(f'{label}-{name}-terminal', screens.terminal_visible(image, user), want_terminal, failures)
+        check(f'{label}-{name}-terminal', screens.terminal_visible(image, user, host), want_terminal, failures)
 
 
 def check(name, actual, expected, failures):
@@ -162,10 +162,11 @@ def main():
         if path.endswith('way-image/evidence/03-terminal.png'):
             check('old-terminal-old-host', screens.terminal_visible(image, user, 'way-instance'), True, failures)
             check('old-terminal-new-host', screens.terminal_visible(image, user), False, failures)
-    # The tracked evidence of the branded image (U11): the named screens read as what they are.
+    # The tracked U11 screens were captured with the former default hostname.
+    # New walk screenshots use the hostname in the current brand configuration.
     if os.environ.get('WL_BRAND_FONT'):
         phrase_image.use_font(os.environ['WL_BRAND_FONT'])
-    judge_folder(ROOT / 'tests/way-image/evidence/debian13', user, failures, 'evidence')
+    judge_folder(ROOT / 'tests/way-image/evidence/debian13', user, failures, 'evidence', host='waylinux')
     shots = os.environ.get('WL_BRAND_SHOTS')
     if shots:
         # The walk dumped the image's own UI font into its run folder (tests/way-image/walk.py,

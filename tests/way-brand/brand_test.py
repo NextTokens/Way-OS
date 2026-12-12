@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 from PIL import Image
 
@@ -65,6 +66,18 @@ def sixteen_pixels(png):
     left, right = [x for x in posts if x < 8], [x for x in posts if x >= 8]
     gaps = left and way and right and max(left) < min(way) - 1 and max(way) < min(right) - 1
     return bool(left and right and way and gaps), f'posts={posts} waypoint={way}'
+
+
+def wordmark_letters(path):
+    """Sample the O ring and the upper-left/lower-right turns and middle of the S."""
+    with Image.open(path) as image:
+        alpha = image.convert('RGBA').getchannel('A')
+        if alpha.size != (215, 64):
+            return False
+        ink = ((170, 21), (161, 32), (179, 32), (170, 43),
+               (198, 21), (191, 26), (198, 32), (206, 38), (198, 43))
+        clear = ((170, 32), (185, 32), (204, 27), (193, 36))
+        return all(alpha.getpixel(p) >= 128 for p in ink) and all(alpha.getpixel(p) < 64 for p in clear)
 
 
 def scratch_root(scratch, tools):
@@ -174,6 +187,17 @@ def artwork(staging, values, env):
         body = re.sub(r'<!--.*?-->', '', text, flags=re.S)
         check(f'outlined-{name}', '<text' not in body and 'font' not in body.lower() and '@' not in body)
         svg.Drawing(text)
+        check(f'accessible-name-{name}', ET.fromstring(text).findtext('{*}title') == values['NAME'])
+    vendor = tree / brand.VENDOR_LOGOS.lstrip('/')
+    check('drawn-wordmark-os', wordmark_letters(vendor / 'logo-text-64.png'))
+    check('login-wordmark-matches-vendor', (tree / f'usr/share/pixmaps/{values["LOGO"]}-text-dark.svg').read_bytes()
+          == (vendor / 'logo-text.svg').read_bytes())
+    backgrounds = ET.parse(tree / 'usr/share/gnome-background-properties/waylinux.xml')
+    check('wallpaper-display-names', [name.text for name in backgrounds.findall('wallpaper/name')] ==
+          [values['NAME'], values['NAME'] + ' Night'])
+    theme, _ = brand.plymouth_files(values)
+    check('splash-display-name', f"Name={values['NAME']}" in theme.splitlines()
+          and f"Description={values['PRETTY_NAME']} boot screen" in theme.splitlines())
     for variant in ('dark', 'light'):
         png = tree / f'usr/share/backgrounds/waylinux/waylinux-{variant}.png'
         check(f'wallpaper-{variant}', png.exists() and Image.open(png).size == brand.WALLPAPER)
@@ -183,8 +207,18 @@ def artwork(staging, values, env):
     check('override-neutral', not re.search(r'(?i)ubuntu|canonical|debian', override))
     release = (staging / 'waylinux-base-files' / brand.PRIVATE.lstrip('/') / 'usr/lib/os-release').read_text()
     fields = dict(line.split('=', 1) for line in release.splitlines())
-    check('os-release-name', fields['NAME'] == '"WayLinux"' or fields['NAME'] == 'WayLinux')
-    check('os-release-id', fields['ID'] == values['ID'] and fields['LOGO'] == values['LOGO'])
+    check('os-release-name', fields['NAME'] == 'WayOS' and
+          fields['PRETTY_NAME'] == f'"WayOS {values["VERSION_ID"]} Preview"')
+    check('os-release-vendor', fields['VENDOR_NAME'] == '"The WayOS project"')
+    check('os-release-default-hostname', fields['DEFAULT_HOSTNAME'] == 'wayos')
+    check('os-release-compatible-id', fields['ID'] == 'waylinux' and fields['IMAGE_ID'] == 'waylinux-preview'
+          and fields['LOGO'] == 'waylinux-logo')
+    for package in ('waylinux-brand', 'waylinux-base-files'):
+        control = (staging / package / 'DEBIAN/control').read_text().splitlines()
+        check(f'package-vendor-{package}', f"Maintainer: {values['VENDOR_NAME']} <{values['HOME_URL']}>" in control)
+    issue_root = staging / 'waylinux-base-files' / brand.PRIVATE.lstrip('/') / 'etc'
+    check('console-display-name', (issue_root/'issue').read_text().startswith(values['PRETTY_NAME'] + ' ')
+          and (issue_root/'issue.net').read_text().rstrip() == values['PRETTY_NAME'])
     check('os-release-build', fields['BUILD_ID'] == BUILD[:12])
     check('os-release-no-codename', 'VERSION_CODENAME' not in fields)
     moved = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import brand; '

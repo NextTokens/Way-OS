@@ -523,7 +523,13 @@ class SourceCases(unittest.TestCase):
 
     def test_pinned_w22_notice_index_and_input_drift(self):
         self.assertEqual(pinned_notices.prove(), (812, 68))
-        for key, changed in (('NAME', 'Renamed WayLinux'),
+        # The shipped copyright keeps its original upstream identity when the product's
+        # display name changes. Altering that attribution must still be detected.
+        values = pinned_notices.brand_values()
+        values['NAME'] = 'Different display name'
+        with mock.patch.object(pinned_notices.brand, 'conf', return_value=values):
+            self.assertEqual(pinned_notices.prove(), (812, 68))
+        for key, changed in (('COPYRIGHT_UPSTREAM_NAME', 'Different upstream'),
                              ('HOME_URL', 'https://example.invalid/waylinux'),
                              ('IMAGE_VERSION', '9.9.9')):
             values = pinned_notices.brand_values()

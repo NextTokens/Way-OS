@@ -211,7 +211,7 @@ def debian_root():
         'etc/apt/sources.list.d/debian.sources': '# The Debian archive, a dated snapshot\nTypes: deb\n'
             'URIs: https://snapshot.debian.org/archive/debian/20261118T000000Z\nSuites: trixie\n'
             'Components: main\nEnabled: no\n',
-        'boot/grub/grub.cfg': "menuentry 'WayLinux' --class waylinux {\n  linux /boot/vmlinuz-7.3.4-way+\n}\n",
+        'boot/grub/grub.cfg': "menuentry 'WayOS' --class waylinux {\n  linux /boot/vmlinuz-7.3.4-way+\n}\n",
         'boot/vmlinuz-7.3.4-way+': fixtures.pe_image({'.text': b'stub'}),
     })
     links += [('usr/share/gdm/dconf/90-debian-settings', '/etc/gdm3/greeter.dconf-defaults'),
@@ -370,7 +370,7 @@ def debian_cases(work):
     # The same disk with a boot partition (the layout a later unit gives the Debian disk): the
     # loader's menu is read there.
     case('debian-clean-boot-partition', None, None, drop=['boot/grub/grub.cfg', 'boot/vmlinuz-7.3.4-way+'],
-         boot={'grub/grub.cfg': "menuentry 'WayLinux' {\n}\n"})
+         boot={'grub/grub.cfg': "menuentry 'WayOS' {\n}\n"})
     case('debian-grub-boot-partition', 'identity', 'shown-name', drop=['boot/grub/grub.cfg'],
          boot={'grub/grub.cfg': "menuentry 'Debian GNU/Linux' {\n}\n"})
     case('debian-identity-os-release-id', 'identity', 'os-release', root={'usr/lib/os-release': 'NAME="Other"\nID=other\n'})
@@ -382,7 +382,7 @@ def debian_cases(work):
     case('debian-identity-motd-extra-line', 'identity', 'shown-name',
          root={'etc/motd': '\n' + brand.legal(brand.conf(base='debian'), 'debian') +
                'The programs included with the Debian GNU/Linux system are free software;\n'})
-    case('debian-identity-codename', 'identity', 'shown-name', root={'etc/issue.net': 'WayLinux (trixie)\n'})
+    case('debian-identity-codename', 'identity', 'shown-name', root={'etc/issue.net': 'WayOS (trixie)\n'})
     case('debian-identity-compound', 'identity', 'compound-name', root={'usr/lib/os-release':
          brand.os_release(brand.conf(base='debian'), BUILD, 'debian').replace('ID_LIKE=debian', 'ID_LIKE=debian-like')})
     case('debian-identity-not-diverted', 'identity', 'diversion', root={'var/lib/dpkg/diversions':
@@ -427,7 +427,7 @@ def debian_cases(work):
          {'.osrel': b'NAME="Ubuntu"\n'})})
     case('debian-earlier-identity-uki-boot-partition', 'identity', 'shown-name',
          drop=['boot/grub/grub.cfg', 'boot/vmlinuz-7.3.4-way+'],
-         boot={'grub/grub.cfg': "menuentry 'WayLinux' {\n}\n", 'efi/way.efi': fixtures.pe_image(
+         boot={'grub/grub.cfg': "menuentry 'WayOS' {\n}\n", 'efi/way.efi': fixtures.pe_image(
              {'.osrel': b'PRETTY_NAME="Ubuntu 26.04.1 LTS"\n'})})
     case('debian-earlier-identity-override', 'identity', 'shown-name', root={
          'usr/share/glib-2.0/schemas/50_x.gschema.override':

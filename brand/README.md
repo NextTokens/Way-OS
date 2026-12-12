@@ -1,11 +1,23 @@
-# WayLinux brand
+# WayOS artwork and system identity
 
-The WayLinux name, mark and artwork, and the files they put into an image. **Every choice here is
-PROPOSED** (the release plan's brand investigation, section 4): the owner accepts or corrects
-them, and a correction is a change to `brand.conf` or to one drawing, then a rebuild. "WayLinux"
-itself is the project's working name, not its settled public name (decision 13 of
-`../docs/DECISIONS.md`); the owner's target for the public name is "Way-OS", and the name search
-has not been done yet.
+The operating system displays **WayOS**. The repository and package identifiers use
+`waylinux`. The name in Settings, the terminal login banner and the system vendor
+come from [brand.conf](brand.conf). The current symbol and palette are design choices
+that can be replaced independently of the OS name.
+
+## Replacing the logo
+
+Start with a square symbol as an editable SVG on a transparent background. If the
+lettering is custom, include the horizontal symbol-and-**WayOS** version with its
+letters converted to outlines. A light and a dark background preview help check
+contrast. The package generates the individual icon sizes.
+
+The artwork lives in [logo.svg.in](src/logo.svg.in) and [wordmark.svg.in](src/wordmark.svg.in).
+Update the symbol in both drawings, then rebuild `waylinux-brand`. The package
+renders icons from 16 through 512 pixels and places the horizontal artwork where
+GNOME Settings and the login screen read it. Check the small icon and both
+backgrounds in the VM. The wallpaper has its own drawing. Existing test disks
+pick up a new design when their installed brand package is updated.
 
 ## Terms (NOT SETTLED; the proposal is investigation 4.6 option 2, awaiting the owner)
 

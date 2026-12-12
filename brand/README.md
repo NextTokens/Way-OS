@@ -2,8 +2,8 @@
 
 The operating system displays **WayOS**. The repository and package identifiers use
 `waylinux`. The name in Settings, the terminal login banner and the system vendor
-come from [brand.conf](brand.conf). The current symbol and palette are design choices
-that can be replaced independently of the OS name.
+come from [brand.conf](brand.conf). The owner-supplied signature artwork provides
+the logo colors and lettering. The wallpaper palette is configured separately.
 
 `VERSION_ID` supplies the guest version and the two Debian package versions.
 The image builder supplies a separate Git revision as `BUILD_ID`.
@@ -11,21 +11,31 @@ The image builder supplies a separate Git revision as `BUILD_ID`.
 
 ## Replacing the logo
 
-Start with a square symbol as an editable SVG on a transparent background. If the
-lettering is custom, include the horizontal symbol-and-**WayOS** version with its
-letters converted to outlines. A light and a dark background preview help check
-contrast. The package generates the individual icon sizes.
+Keep the supplied symbol, wordmark and combined logo together in
+[src/signature](src/signature). Their vector outlines, proportions, clear space
+and colors define the artwork. Export PNG counterparts from the same design when
+updating the source files. The package produces desktop icon sizes from 16 through
+512 pixels with transparent padding around the wide symbol.
 
-The artwork lives in [logo.svg.in](src/logo.svg.in) and [wordmark.svg.in](src/wordmark.svg.in).
-Update the symbol in both drawings, then rebuild `waylinux-brand`. The package
-renders icons from 16 through 512 pixels and places the horizontal artwork where
-GNOME Settings and the login screen read it. Check the small icon and both
-backgrounds in the VM. The wallpaper has its own drawing. Existing test disks
-pick up a new design when their installed brand package is updated.
+Choose artwork for its actual background. A dark desktop preference does not
+change the backgrounds of every screen.
+
+| Surface | Artwork |
+|---|---|
+| Login | Combined logo with light lettering on the dark login background. |
+| First-boot setup | Wordmark with light lettering above the setup heading. |
+| Desktop icons and Ask Way | Symbol alone, preserving its proportions. Ask Way keeps its descriptive heading. |
+| GNOME Settings | Symbol above the native OS description. This Debian build uses one vendor image path in both appearances, so the olive symbol serves both light and dark backgrounds. |
+| Trusted attention and consent | Text identifies the screen and its purpose. The private phrase remains the personal recognition cue. |
+| Terminal | Plain text for the OS name and version. |
+
+When replacing artwork, rebuild `waylinux-brand` and inspect the installed login,
+setup, small icons and Settings in light and dark appearances. Check that the
+lettering remains readable on the background of each screen.
 
 ## Terms (NOT SETTLED; the proposal is investigation 4.6 option 2, awaiting the owner)
 
-- The brand's own artwork and marks (`src/*.svg.in` and everything rendered from them: logo,
+- The brand's own artwork and marks (`src/` and everything rendered from it: logo,
   wordmark, wallpaper, the splash's picture), the choices in `brand.conf`, and the packages'
   statement of their terms carry one placeholder identifier, `LicenseRef-waylinux-brand-proposed`. Its text
   (`../LICENSES/other/LicenseRef-waylinux-brand-proposed`): the terms are not settled; proposed, not yet confirmed by the owner,
@@ -40,21 +50,20 @@ pick up a new design when their installed brand package is updated.
 
 | File | What |
 |---|---|
-| `brand.conf` | The one place for every choice: name forms, version, addresses, palette, accent, wallpaper stops, host name. `WL_HOME_URL` in the build environment overrides `HOME_URL`. |
-| `src/logo.svg.in` | The mark, concept A "Gatepath": two Cobalt gate posts and a Lumen waypoint whose path runs through the gate. Original geometry (rounded rectangles, a circle); nothing taken from another mark. Legible at 16 px (the rendered 16 px icon keeps both posts and the waypoint apart). |
-| `src/wordmark.svg.in` | The mark and the name. The letters are drawn here as monoline strokes (not set in a font), so no font ships and no font licence applies. Two inks: Lumen/Paper on dark grounds, Cobalt/Night on light ones. |
+| `brand.conf` | Name forms, version, addresses, desktop palette, accent, wallpaper stops and host name. `WL_HOME_URL` in the build environment overrides `HOME_URL`. |
+| `src/signature/` | Owner-supplied symbol, wordmark and combined logo. Lettering is outlined. Light lettering is for dark backgrounds and dark lettering is for light backgrounds. |
 | `src/wallpaper.svg.in` | Diagonal gradient to Cobalt with a faint route and a waypoint; dark (Night) and light (Paper) variants; no logo. It is also the walks' desktop marker (`marker.py`). |
 | `plymouth/waylinux.script.in` | The boot splash: Night ground, the mark centred, a Lumen progress line, Paper text. |
-| `brand.py` | Fills the drawings from `brand.conf`, renders the PNG sizes, writes the identity files, and builds the two packages below. |
-| `svg.py` | A small deterministic renderer for the SVG subset the drawings use (Pillow), so the build needs no SVG tool. |
+| `brand.py` | Packages the supplied signature vectors, scales their PNG counterparts, renders the wallpaper, writes identity files, and builds the two packages below. |
+| `svg.py` | A small deterministic Pillow renderer for the wallpaper's SVG subset. |
 | `marker.py` | The desktop marker the walk detectors use: the wallpaper as GNOME shows it at the walk's screen size. |
 
-Tests: `sh tests/way-brand/run.sh` (host only): one copy of each choice, the renders (the 16 px
-mark keeps its posts and waypoint apart), identity values, reproducible packages, the walk
+Tests: `sh tests/way-brand/run.sh` (host only): identity values, artwork rendering,
+reproducible packages, the walk
 detectors on new pictures and `image/brand-check.py` on stand-in disks.
 
-`@NAME@` tokens in the drawings are filled from `brand.conf`; the filled SVG is valid SVG that any
-viewer and the desktop's own loader show.
+Wallpaper template tokens are filled from `brand.conf`. Signature vectors are
+copied byte-for-byte from their supplied files.
 
 ## What an image gets
 
@@ -66,9 +75,11 @@ for the Debian builder guest, which builds both packages there with Debian's own
 `dpkg-deb` from the archive snapshot and installs them in its target root
 (`image/debian/brand.sh`).
 
-- **`waylinux-brand`**: the mark as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
-  scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (the wordmark; GNOME's About page
-  and the login screen read these), the same files in `/usr/share/pixmaps`, the two wallpapers
+- **`waylinux-brand`**: the symbol as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
+  scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (combined logos for
+  light and dark backgrounds), the same files in `/usr/share/pixmaps`, the original
+  five vectors in `/usr/share/waylinux/signature`, the symbol at GNOME Settings'
+  native vendor-emblem path, the two wallpapers
   (3840x2160, rendered from SVG at build time) in `/usr/share/backgrounds/waylinux/`, their
   GNOME background entry, and the GSettings overrides `90_waylinux-brand.gschema.override`
   (wallpaper, lock screen, accent, Adwaita, login logo, neutral favourites and key server).
@@ -119,7 +130,7 @@ screen's logo) and must.
 
 ## What waits for the owner
 
-The logo concept and palette (A and the palette are built), the asset terms above, the project's
+Future artwork changes, the asset terms above, the project's
 home address (the default URL in shipped copyright notices redirects to the
 [canonical repository](https://github.com/NextTokens/Way-OS); the vendor record's
 `Vendor-URL` and `Bugs` follow it), the attribution wording in

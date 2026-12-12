@@ -94,18 +94,17 @@ def wallpaper_overview_visible(image, minimum=0.98, workspace=0.92):
         workspace_share(image) >= workspace
 
 
-# The greeter's logo on the Debian image (the brand's dark wordmark, the login screen's logo key):
+# The greeter's logo on the Debian image (the complete signature for a dark background):
 # GDM draws it at its own size (260x64) centred near the bottom; its height moves with the
 # greeter's content (measured at (510, 706) on a kept Debian greeter, at (510, 692) on the B6.3
-# image's walk). Matched on the wordmark's own ink, rendered here (svg.py), at every place of a
+# image's walk). Matched on the supplied signature's own ink at every place of a
 # window around (510, 700); Debian's or the earlier base's logo there does not match.
 GREETER_GROUND = OVERVIEW_SURROUND
 GREETER_LOGO_AT = (510, 700)
 
 
 def _greeter_logo():
-    values = brand.conf()
-    mark = svg.flatten(svg.render(brand.source('wordmark', values, 'dark'), 260, 64), GREETER_GROUND)
+    mark = svg.flatten(brand.signature_image('WayOS-logo-on-dark', (260, 64)), GREETER_GROUND)
     ink = [(x, y) for y in range(64) for x in range(260)
            if max(abs(a - b) for a, b in zip(mark.getpixel((x, y)), GREETER_GROUND)) > 40]
     return mark, ink[::3]

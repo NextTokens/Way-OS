@@ -46,7 +46,8 @@ css.load_from_string('window { background: #152638; color: #ffffff; font-family:
     'label { font-size: 20px; } .title { font-size: 30px; } .advice { font-size: 16px; } ' +
     'button, entry { font-size: 18px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
-const win = new Gtk.Window({title: 'Way first-boot setup', decorated: false});
+const systemName = GLib.get_os_info('NAME') || 'System';
+const win = new Gtk.Window({title: systemName + ' first-boot setup', decorated: false});
 const page = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
 const scroll = new Gtk.ScrolledWindow({hscrollbar_policy: Gtk.PolicyType.NEVER,
     vscrollbar_policy: Gtk.PolicyType.AUTOMATIC, overlay_scrolling: false, vexpand: true});
@@ -60,7 +61,7 @@ scroll.set_child(viewport);
 viewport.set_child(box);
 const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, css_classes: classes,
     max_width_chars: 66, justify: Gtk.Justification.CENTER, halign: Gtk.Align.CENTER});
-box.append(label('WAY · FIRST-BOOT SETUP', ['title']));
+box.append(label(systemName + ' · First-boot setup', ['title']));
 box.append(label('Create the local login wayuser. No password is supplied with this image.\n' +
     'AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.'));
 box.append(label('This screen appears once, before any account exists; the same questions are on the serial ' +

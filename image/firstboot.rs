@@ -921,7 +921,14 @@ impl Session {
 }
 
 fn setup() -> io::Result<()> {
-    println!("=== Way test image first-boot setup ===");
+    // The brand package supplies a single plain-text release name in this file.
+    let banner = fs::read_to_string(at("/etc/issue.net")).unwrap_or_default();
+    let system = banner.trim();
+    if !system.is_empty() && system.len() <= 80 && !system.chars().any(char::is_control) {
+        println!("=== {system} first-boot setup ===");
+    } else {
+        println!("=== First-boot setup ===");
+    }
     println!("Create the local login {OWNER}. No password is supplied with this image.");
     println!("AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.");
     // A boot splash holds the display; the screen's kiosk cannot take it while it runs.
@@ -976,7 +983,7 @@ fn setup() -> io::Result<()> {
     // a screen that never connected is stopped.
     if result.is_err() && screened && session.screen.is_none() { let _ = stop_screen(); }
     result?;
-    println!("Way setup complete. Your choices are stored. Log in as {OWNER}.");
+    println!("Setup complete. Your choices are stored. Log in as {OWNER}.");
     Ok(())
 }
 
@@ -1001,7 +1008,7 @@ fn run() -> io::Result<()> {
         let args: Vec<String> = std::env::args().collect();
         if args.len() == 3 && args[1] == "--add-user" { return add_user(&args[2]); }
         if args.len() != 1 { return Err(io::Error::other("usage: way-firstboot [--add-user NAME]")); }
-        println!("Way setup already complete.");
+        println!("Setup already complete.");
         return Ok(());
     }
     if std::env::args().len() != 1 { return Err(io::Error::other("setup is incomplete")); }
@@ -1010,7 +1017,7 @@ fn run() -> io::Result<()> {
 }
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Way setup incomplete: {error}");
+        eprintln!("Setup incomplete: {error}");
         std::process::exit(1);
     }
 }

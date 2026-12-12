@@ -406,7 +406,7 @@ def debian_tree(kind='standard'):
     files['var/lib/dpkg/diversions'] = DIVERSIONS.encode()
     # A configuration file of base-files that waylinux-base-files diverts (the brand's /etc/issue):
     # base-files' own at the diverted place, unchanged; the brand's at the path.
-    files['etc/issue'] = b'WayLinux \\n \\l\n'
+    files['etc/issue'] = b'WayOS \\n \\l\n'
     files['etc/issue.distrib'] = b'Debian GNU/Linux 13 \\n \\l\n'
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
     files['etc/gdm3/daemon.conf'] = (b'[daemon]\nAutomaticLoginEnable=false\n'
@@ -452,8 +452,8 @@ def debian_tree(kind='standard'):
     files['etc/python3/real/r.py'] = b'# source\n'
     # What a fresh root holds of its own (rule N5): the brand's host name, the resolver link, an
     # empty machine-id; and a file list for every package (rule N6).
-    files['etc/hostname'] = b'waylinux\n'
-    files['etc/hosts'] = b'127.0.0.1\tlocalhost\n127.0.1.1\twaylinux\n'
+    files['etc/hostname'] = b'wayos\n'
+    files['etc/hosts'] = b'127.0.0.1\tlocalhost\n127.0.1.1\twayos\n'
     files['etc/resolv.conf'] = ('symlink', '../run/systemd/resolve/stub-resolv.conf')
     files['etc/machine-id'] = b''
     for name in names:

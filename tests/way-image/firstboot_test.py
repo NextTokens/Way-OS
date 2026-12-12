@@ -104,12 +104,12 @@ AI_Q = 'Enable AI questions when a provider is configured? [yes/no]: '
 AGENTS_Q = 'Enable agent automation? [yes/no]: '
 SECOND_Q = 'Add a second local user now? [yes/no]: '
 NO_DEFAULT = 'Please type yes or no; there is no default.\n'
-BANNER = ('=== Way test image first-boot setup ===\n'
+BANNER = ('=== Example Preview first-boot setup ===\n'
           'Create the local login wayuser. No password is supplied with this image.\n'
           'AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.\n')
 SCREEN_ON = "The same questions are on the VM's screen. Answer them there or here; the first complete answers are kept.\n"
 SCREEN_OFF = 'The setup screen is unavailable. Answer here.\n'
-DONE_LINE = 'Way setup complete. Your choices are stored. Log in as wayuser.\n'
+DONE_LINE = 'Setup complete. Your choices are stored. Log in as wayuser.\n'
 P1, P2 = 'first-Secret-1', 'second-Secret2'
 
 # The stand-ins keep the accounts (users/<name> holds its uid), the desktop group's members
@@ -192,6 +192,7 @@ class Fixture:
         for sub in ('bin', 'users', 'fail', 'etc/way', 'etc/way-prompt', 'run'):
             (self.root / sub).mkdir(parents=True)
         (self.root / 'etc/way/image-version').write_text('1\n')
+        (self.root / 'etc/issue.net').write_text('Example Preview\n')
         (self.root / 'uid').write_text('0\n')
         (self.root / 'etc/passwd').write_text('root:x:0:0:root:/root:/bin/sh\n'
                                               'way-prompt:x:61200:61200::/nonexistent:/usr/sbin/nologin\n')
@@ -907,7 +908,7 @@ def case_failures(binary, work):
     rc = run.end()
     check(reply == b'FAILED\n' and rc == 1, 'failure on the screen: answered FAILED, the service fails')
     check(f.record() is None and not (f.root / 'etc/way/setup.new').exists(), 'failure on the screen: no record')
-    check(b'Way setup incomplete: password was not stored' in run.err, 'failure on the screen: the reason on the console')
+    check(b'Setup incomplete: password was not stored' in run.err, 'failure on the screen: the reason on the console')
     check('systemctl stop way-firstboot-screen.service' not in f.log(),
           'failure on the screen: the screen is left showing the failure')
     check(f.users() == [] and f.members() == [] and f.pending() is None and f.removed() == ['wayuser'],
@@ -966,7 +967,7 @@ def case_interruptions(binary, work):
             continue
         again = Run(binary, f)
         if done:
-            check(again.end() == 0 and again.text() == 'Way setup already complete.\n' and f.pending() is None and
+            check(again.end() == 0 and again.text() == 'Setup already complete.\n' and f.pending() is None and
                   f.users() == ['second', 'wayuser'] and not f.removed(),
                   f'interrupted at {step}: the next start is complete, the marker removed, nothing deleted')
             continue
@@ -1338,7 +1339,7 @@ def case_record(binary, work):
     f = Fixture(work, 'record')
     (f.root / 'etc/way/setup').write_text('recorded=1\nai=enabled\nagents=disabled\n')
     run = Run(binary, f)
-    check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and not f.started(),
+    check(run.end() == 0 and run.text() == 'Setup already complete.\n' and not f.started(),
           'record: a valid record skips setup and never starts the screen')
     f.plant('wayuser', 1000)
     (f.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1000\ncreated wayuser 1000 8:1 5 1.000000000 19500\n')

@@ -471,12 +471,12 @@ def seal():
     Path('/etc/apt/sources.list').write_text(LEGACY_SOURCES_TEXT)
     names = refused()
     PREFERENCES.write_text(
-        '# Packages the WayLinux preview does not ship: commercial-service clients and\n'
+        '# Packages this preview does not ship: commercial-service clients and\n'
         '# their notices, update and release-upgrade notifiers, crash reporting, store and\n'
         '# container tooling, cloud provisioning, the distributor\'s metapackages, artwork\n'
         '# and trade dress (replaced by waylinux-brand), and, for a hardened preview, the\n'
         '# remote-login daemon, tracing and BPF tools and the binary tools\n'
-        '# (image/packages/debian/refused.list in the WayLinux repository). Distribution kernels\n'
+        '# (image/packages/debian/refused.list in the source repository). Distribution kernels\n'
         '# and the distributor\'s boot loaders are refused by way-boot.pref.\n'
         '# Refused from every source, so that no installation brings one back.\n'
         f'Package: {" ".join(names)}\n'

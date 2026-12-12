@@ -158,7 +158,7 @@ def run():
             # asked to load: both come from the firmware's signature check (LoadImage).
             boot.wait(REFUSAL, timeout=60)
             time.sleep(2)
-            assert not re.search(r'WAY-BOOT|Linux version|Choose a password|Way setup complete', boot.text())
+            assert not re.search(r'WAY-BOOT|Linux version|Choose a password|[Ss]etup complete', boot.text())
             results[name] = 'REFUSED'
             boot.shot('refused')
             print(name + ': explicit firmware refusal PASS', flush=True)

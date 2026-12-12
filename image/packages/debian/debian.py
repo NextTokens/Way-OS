@@ -127,8 +127,8 @@ def sources_text(values):
     """The archive entry the image ships: Debian's two archives at the snapshot, disabled."""
     text = ('# The packages of this image are Debian packages, unmodified, installed from Debian\'s\n'
             f'# archives as the snapshot service holds them at {values["WL_ARCHIVE_SNAPSHOT"]} (snapshot.debian.org).\n'
-            '# These entries are disabled: WayLinux has no package updates yet, and packages from\n'
-            '# the archives would replace WayLinux files and bring back what the image leaves\n'
+            '# These entries are disabled. This preview has no package updates yet. Packages from\n'
+            '# the archives would replace system files and bring back what the image leaves\n'
             '# out (see /etc/apt/preferences.d/waylinux-refused.pref).\n')
     path = keyring()
     for url, suites in archives(values):
@@ -178,10 +178,10 @@ def seal():
         pass
     names = guest.refused()
     guest.PREFERENCES.write_text(
-        '# Packages of Debian that the WayLinux preview does not ship: cloud provisioning,\n'
+        '# Packages of Debian that this preview does not ship: cloud provisioning,\n'
         '# automatic updaters, store tooling, usage statistics, the distribution\'s\n'
         '# metapackages, and, for a hardened preview, the remote-login daemon, tracing and BPF\n'
-        '# tools and the binary tools (image/packages/debian/refused.list in the WayLinux\n'
+        '# tools and the binary tools (image/packages/debian/refused.list in the source\n'
         '# repository). Distribution kernels and boot loaders signed for Secure Boot are\n'
         '# refused by way-boot.pref.\n'
         '# Refused from every source, so that no installation brings one back.\n'

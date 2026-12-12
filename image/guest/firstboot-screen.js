@@ -20,6 +20,7 @@ try {
 try { GLib.close(3); } catch (_error) { /* nothing was there to close */ }
 const Gtk = (await import('gi://Gtk?version=4.0')).default;
 const Gdk = (await import('gi://Gdk?version=4.0')).default;
+const GdkPixbuf = (await import('gi://GdkPixbuf?version=2.0')).default;
 // GLib 2.80 moved the Unix streams to GioUnix; an earlier GLib has them in Gio.
 const Unix = await import('gi://GioUnix?version=2.0').then(module => module.default).catch(() => null);
 const OutputStream = Unix?.OutputStream ?? Gio.UnixOutputStream;
@@ -64,7 +65,8 @@ const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, cs
 const wordmark = '/usr/share/waylinux/signature/WayOS-wordmark-on-dark.svg';
 if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     // This setup surface has a fixed dark background, before a user chooses a theme.
-    const picture = new Gtk.Picture({file: Gio.File.new_for_path(wordmark),
+    const pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(wordmark, 160, 55, true);
+    const picture = new Gtk.Picture({paintable: Gdk.Texture.new_for_pixbuf(pixels),
         content_fit: Gtk.ContentFit.CONTAIN, width_request: 160, height_request: 55,
         halign: Gtk.Align.CENTER, can_shrink: true});
     picture.update_property([Gtk.AccessibleProperty.LABEL], [systemName]);

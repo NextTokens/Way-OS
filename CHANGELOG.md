@@ -5,6 +5,13 @@ report, include the build ID too. Both are available in the terminal with
 `grep -E '^(PRETTY_NAME|BUILD_ID)=' /etc/os-release`. The running kernel has its
 own version, available with `uname -r`.
 
+## 0.2.1 Preview
+
+- Install the new WayOS signature artwork, including symbol, wordmark and
+  combined logo, with lettering suited to light and dark backgrounds.
+- Use the combined logo at login, the wordmark during first-boot setup, and the
+  compact symbol beside Ask Way. Desktop icons preserve the symbol's proportions.
+
 ## 0.2.0 Preview
 
 - First-boot setup, the trusted attention and consent screens, and the desktop

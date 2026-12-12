@@ -2,6 +2,7 @@
 .way-ask { background-color: #18212b; color: #f5f7fa; border: 2px solid #567084;
   border-radius: 16px; padding: 20px; spacing: 12px; }
 .way-title { font-size: 21px; font-weight: bold; }
+.way-heading { spacing: 10px; }
 .way-hint { color: #bdc8d2; font-size: 14px; }
 .way-row { font-family: monospace; font-size: 14px; }
 .way-mock { color: #8de0c0; }

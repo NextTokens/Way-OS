@@ -38,7 +38,12 @@ export default class WayDesktop extends Extension {
         if (!monitor) return;
         this._bar = new St.BoxLayout({vertical: true, style_class: 'way-ask', reactive: true,
             width: Math.min(1080, monitor.width - 80), height: 350});
-        this._bar.add_child(new St.Label({text: 'Ask Way', style_class: 'way-title'}));
+        const heading = new St.BoxLayout({style_class: 'way-heading'});
+        heading.add_child(new St.Icon({icon_name: 'waylinux-logo', icon_size: 28,
+            y_align: Clutter.ActorAlign.CENTER}));
+        heading.add_child(new St.Label({text: 'Ask Way', style_class: 'way-title',
+            y_align: Clutter.ActorAlign.CENTER}));
+        this._bar.add_child(heading);
         this._bar.add_child(new St.Label({text: 'Enter asks your provider · Ctrl+Enter opens Terminal · Esc closes', style_class: 'way-hint'}));
         this._entry = new St.Entry({hint_text: 'Ask a question or describe a task…', can_focus: true});
         this._entry.clutter_text.set_max_length(3072);

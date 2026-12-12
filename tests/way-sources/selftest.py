@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host fixtures for the source verifier and notices builder."""
 import base64
+import csv
 import hashlib
 import contextlib
 import gzip
@@ -523,27 +524,26 @@ class SourceCases(unittest.TestCase):
 
     def test_pinned_w22_notice_index_and_input_drift(self):
         self.assertEqual(pinned_notices.prove(), (812, 68))
-        # The shipped copyright keeps its original upstream identity when the product's
-        # display name changes. Altering that attribution must still be detected.
+        # Changing unrelated live metadata leaves both sets of notices valid.
         values = pinned_notices.brand_values()
-        values['NAME'] = 'Different display name'
+        values['DEFAULT_HOSTNAME'] = 'another-host'
         with mock.patch.object(pinned_notices.brand, 'conf', return_value=values):
             self.assertEqual(pinned_notices.prove(), (812, 68))
-        for key, changed in (('COPYRIGHT_UPSTREAM_NAME', 'Different upstream'),
+        for key, changed in (('NAME', 'Different upstream'), ('VENDOR_NAME', 'Different owner'),
                              ('HOME_URL', 'https://example.invalid/waylinux'),
                              ('IMAGE_VERSION', '9.9.9')):
             values = pinned_notices.brand_values()
             values[key] = changed
             with mock.patch.object(pinned_notices.brand, 'conf', return_value=values):
-                self.refuses('rebuild bundle and run --refresh', pinned_notices.prove)
+                self.refuses('current image notice index differs', pinned_notices.prove)
         with mock.patch.object(pinned_notices.brand, 'copyright_text',
                                side_effect=lambda *_args: 'changed copyright'):
-            self.refuses('rebuild bundle and run --refresh', pinned_notices.prove)
+            self.refuses('current image notice index differs', pinned_notices.prove)
         tsv = (ROOT / pinned_notices.TSV).read_bytes()
         missing_rustc = b''.join(line for line in tsv.splitlines(keepends=True)
                                  if not line.startswith(b'source\t-\t-\trustc\t1.85.1+dfsg1-1+deb13u1\t'))
         self.assertNotEqual(missing_rustc, tsv)
-        self.refuses('R4 notice index set', lambda: pinned_notices.prove(
+        self.refuses('current image notice index differs', lambda: pinned_notices.prove(
             {pinned_notices.TSV: missing_rustc}))
         for rel, added in ((pinned_notices.PREVIEW, b'new-consent-package\n'),
                            (pinned_notices.OWN, b'new-project-package\n'),
@@ -559,11 +559,11 @@ class SourceCases(unittest.TestCase):
         tsv = (ROOT / pinned_notices.TSV).read_bytes()
         row = b'source\t-\t-\tedk2\t2025.02-8+deb13u1\textra-notices/edk2_2025.02-8+deb13u1/copyright\t'
         self.assertEqual(sum(line.startswith(row) for line in tsv.splitlines()), 1)
-        # The tracked index without the edk2 row fails the verifier's own R4 set check.
+        # The current index must retain the reviewed edk2 row.
         missing_edk2 = b''.join(line for line in tsv.splitlines(keepends=True)
                                 if not line.startswith(row))
         self.assertNotEqual(missing_edk2, tsv)
-        self.refuses('R4 notice index set', lambda: pinned_notices.prove(
+        self.refuses('current image notice index differs', lambda: pinned_notices.prove(
             {pinned_notices.TSV: missing_edk2}))
         # The same index against a needed set that omits the companion fails R4 as well.
         captured = {}
@@ -580,8 +580,10 @@ class SourceCases(unittest.TestCase):
         without = {pair: reasons for pair, reasons in needed.items() if pair != edk2}
         self.refuses('R4 source notice index', lambda: check.notice_index(
             data, installed, without, selected, links, notice_data))
+        archived_without_edk2 = b''.join(line for line in data.splitlines(keepends=True)
+                                         if not line.startswith(row))
         self.refuses('R4 notice index set', lambda: check.notice_index(
-            missing_edk2, installed, without | {edk2: {'companion'}}, selected, links,
+            archived_without_edk2, installed, without | {edk2: {'companion'}}, selected, links,
             notice_data))
         # A source index fixture without the companion rows is a changed pinned input.
         no_companion = b''.join(line for line in index.splitlines(keepends=True)
@@ -633,7 +635,20 @@ class SourceCases(unittest.TestCase):
         self.assertEqual(pinned_notices.canonical_tar(members), raw)
         self.assertEqual(pinned_notices.fixture_bytes(members), data)
         tracked = (ROOT / pinned_notices.TSV).read_bytes()
-        self.assertEqual(members['project/THIRD-PARTY-NOTICES.tsv'], tracked)
+        archived = members['project/THIRD-PARTY-NOTICES.tsv']
+        self.assertEqual(pinned_notices.current_notice_index(archived), tracked)
+        old_rows = list(csv.DictReader(io.StringIO(archived.decode()), delimiter='\t'))
+        new_rows = list(csv.DictReader(io.StringIO(tracked.decode()), delimiter='\t'))
+        self.assertEqual(len(old_rows), len(new_rows))
+        self.assertEqual([a['binary_pkg'] for a, b in zip(old_rows, new_rows) if a != b],
+                         sorted(pinned_notices.BRAND_PACKAGES))
+        for row in old_rows:
+            name = row['binary_pkg']
+            if name in pinned_notices.BRAND_PACKAGES:
+                # W22's installed metadata and notice contents carry the historical release.
+                self.assertEqual((row['binary_ver'], row['source_ver']), ('0.1.0', '0.1.0'))
+                self.assertIn(b'Upstream-Name: WayLinux\n', members['copyright/' + name])
+                self.assertEqual(sha(members['copyright/' + name]), row['copyright_sha256'])
 
         def with_pin(changed):
             fixture = pinned_notices.fixture_bytes(changed)
@@ -645,15 +660,15 @@ class SourceCases(unittest.TestCase):
         fixture, pinned = with_pin(dict(members))
         with pinned:
             self.assertEqual(pinned_notices.prove({pinned_notices.NOTICES: fixture}), (812, 68))
-        # The bundled copy of the index must be the tracked 68-row index, even when re-pinned.
-        previous = b''.join(line for line in tracked.splitlines(keepends=True)
+        # The archived copy is still checked against every signed row, even when re-pinned.
+        previous = b''.join(line for line in archived.splitlines(keepends=True)
                             if not line.startswith(b'source\t-\t-\tedk2\t'))
-        self.assertNotEqual(previous, tracked)
+        self.assertNotEqual(previous, archived)
         changed = dict(members)
         changed['project/THIRD-PARTY-NOTICES.tsv'] = previous
         fixture, pinned = with_pin(changed)
         with pinned:
-            self.refuses('W22 pinned bundled index differs', lambda:
+            self.refuses('R4 notice index set', lambda:
                          pinned_notices.prove({pinned_notices.NOTICES: fixture}))
         # Re-pinned member sets other than the reviewed one refuse: an unknown member in any
         # namespace (project/ and common-licenses/ included), a missing one, or an empty one.

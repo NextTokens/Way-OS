@@ -36,6 +36,7 @@ OWN = 'image/packages/debian/own.list'
 ARCHIVE = 'tools/instance/debian/archive-pins'
 BOOT_PACKAGES = 'image/debian/boot-packages.txt'
 PIN_FILE = PIN_DIR + 'pins.json'
+BRAND_PACKAGES = {'waylinux-brand': 'brand', 'waylinux-base-files': 'base-files'}
 
 # The reviewed notice members that no pinned input names: the image's common licences
 # (base-files) and the project notices (the PROJECT_NOTICES files, LICENSES/ and the shipped
@@ -145,20 +146,35 @@ def reviewed_member_set(members, installed, extra, reason):
 
 
 def brand_values():
-    # The tracked file, rather than a caller's optional build override, is
-    # what the host fixture promises to match.
+    # The tracked current notice index uses the project's default build inputs.
     with mock.patch.dict(os.environ, {'WL_HOME_URL': ''}):
         return brand.conf(ROOT / 'brand/brand.conf', base='debian')
 
 
 def brand_notices(installed, notices, values=None):
     values = values or brand_values()
-    for pkg, kind in (('waylinux-brand', 'brand'), ('waylinux-base-files', 'base-files')):
+    for pkg, kind in BRAND_PACKAGES.items():
         key = 'copyright/' + pkg
         expected = brand.copyright_text(values, kind, 'debian').encode()
         check.require(installed.get(pkg, {}).get('Version') == values['IMAGE_VERSION'] and
                       notices.get(key) == expected,
                       'W22 brand copyright changed: rebuild bundle and run --refresh')
+
+
+def current_notice_index(archived):
+    """Keep every reviewed W22 row, updating only the two packages built by this tree."""
+    values = brand_values()
+    result = []
+    for line in archived.splitlines(keepends=True):
+        columns = line.decode().rstrip('\n').split('\t')
+        if columns[0] == 'installed' and columns[1] in BRAND_PACKAGES:
+            name = columns[1]
+            notice = brand.copyright_text(values, BRAND_PACKAGES[name], 'debian').encode()
+            columns[2] = columns[4] = values['IMAGE_VERSION']
+            columns[6] = hashlib.sha256(notice).hexdigest()
+            line = ('\t'.join(columns) + '\n').encode()
+        result.append(line)
+    return b''.join(result)
 
 
 def signed_bundle(bundle, signers):
@@ -245,7 +261,6 @@ def prove(overrides=None):
     check.require(indexed_installed == set(installed) - own,
                   'W22 source index installed set')
 
-    brand_notices(installed, notices)
     check.require(all(key.startswith(('copyright/', 'extra-notices/', 'common-licenses/',
                                       'project/')) for key in notices) and
                   {key for key in notices if key.startswith('copyright/')} ==
@@ -261,10 +276,11 @@ def prove(overrides=None):
     # Every member name is accounted for by a checked input or the reviewed lists above, and
     # every member holds text; this does not rest on what notice_index admits.
     reviewed_member_set(notices, installed, extra, 'W22 pinned notice member set')
-    check.notice_index(read(TSV), installed, needed, selected, {}, notices)
-    # The bundle carries the image's index; the fixture's copy is the tracked index itself.
-    check.require(notices.get('project/THIRD-PARTY-NOTICES.tsv') == read(TSV),
-                  'W22 pinned bundled index differs from the tracked index')
+    # Check the archived image against its own pinned package versions and actual notice bytes.
+    archived = notices['project/THIRD-PARTY-NOTICES.tsv']
+    check.notice_index(archived, installed, needed, selected, {}, notices)
+    check.require(read(TSV) == current_notice_index(archived),
+                  'current image notice index differs from the archived rows and current brand inputs')
     return len(installed), len(extra)
 
 

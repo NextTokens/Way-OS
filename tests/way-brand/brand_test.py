@@ -146,6 +146,7 @@ def main():
         shutil.rmtree(work)
     work.mkdir(parents=True)
     env = dict(os.environ, SOURCE_DATE_EPOCH='1763400000')
+    release_versions(work)
     retired(work, env)
     staging = staged(work, 'debian', env)
     artwork(staging, values, env)
@@ -153,6 +154,26 @@ def main():
     shutil.rmtree(work)
     print(f'brand: {"FAIL " + ", ".join(failures) if failures else "PASS"}')
     return 1 if failures else 0
+
+
+def release_versions(work):
+    source = (brand.HERE / 'brand.conf').read_text()
+    check('single-release-number', source.count('\nVERSION_ID=') == 1 and '\nIMAGE_VERSION=' not in source)
+    config = work / 'release.conf'
+    alternate = re.sub(r'^VERSION_ID="[^"]+"$', 'VERSION_ID="1.2.3"', source, flags=re.M)
+    config.write_text(alternate)
+    current = brand.conf(config, base='debian')
+    check('derived-image-version', current['IMAGE_VERSION'] == current['VERSION_ID'] == '1.2.3'
+          and current['PRETTY_NAME'] == f"{current['NAME']} 1.2.3 Preview")
+    first = brand.os_release(current, BUILD, 'debian')
+    next_build = 'b' * 40
+    check('rebuild-changes-only-build-id',
+          brand.os_release(current, next_build, 'debian') ==
+          first.replace('BUILD_ID=' + BUILD[:12], 'BUILD_ID=' + next_build[:12]))
+    # Previous releases could carry a separate Debian package/image revision.
+    config.write_text(alternate + 'IMAGE_VERSION="1.2.3.4"\n')
+    older = brand.conf(config)
+    check('legacy-image-version', older['VERSION_ID'] == '1.2.3' and older['IMAGE_VERSION'] == '1.2.3.4')
 
 
 def retired(work, env):
@@ -209,6 +230,11 @@ def artwork(staging, values, env):
     fields = dict(line.split('=', 1) for line in release.splitlines())
     check('os-release-name', fields['NAME'] == 'WayOS' and
           fields['PRETTY_NAME'] == f'"WayOS {values["VERSION_ID"]} Preview"')
+    release_number = values['VERSION_ID']
+    check('preview-version-fields', re.fullmatch(r'\d+\.\d+\.\d+', release_number)
+          and fields['VERSION_ID'] == fields['IMAGE_VERSION'] == release_number
+          and fields['VERSION'] == f'"{release_number} Preview"' and fields['VARIANT_ID'] == 'preview'
+          and fields['RELEASE_TYPE'] == 'development')
     check('os-release-vendor', fields['VENDOR_NAME'] == '"The WayOS project"')
     check('os-release-default-hostname', fields['DEFAULT_HOSTNAME'] == 'wayos')
     check('os-release-compatible-id', fields['ID'] == 'waylinux' and fields['IMAGE_ID'] == 'waylinux-preview'
@@ -216,6 +242,13 @@ def artwork(staging, values, env):
     for package in ('waylinux-brand', 'waylinux-base-files'):
         control = (staging / package / 'DEBIAN/control').read_text().splitlines()
         check(f'package-vendor-{package}', f"Maintainer: {values['VENDOR_NAME']} <{values['HOME_URL']}>" in control)
+        version = subprocess.check_output(['dpkg-deb', '-f', str(staging / (package + '.deb')), 'Version'],
+                                          text=True).strip()
+        check(f'package-preview-version-{package}', version == release_number and
+              subprocess.run(['dpkg', '--compare-versions', version, 'gt', '0.1.0']).returncode == 0)
+        notice = (staging / package / 'usr/share/doc' / package / 'copyright').read_text().splitlines()
+        check(f'package-upstream-{package}', f"Upstream-Name: {values['NAME']}" in notice and
+              f"Copyright: {values['VENDOR_NAME']}" in notice)
     issue_root = staging / 'waylinux-base-files' / brand.PRIVATE.lstrip('/') / 'etc'
     check('console-display-name', (issue_root/'issue').read_text().startswith(values['PRETTY_NAME'] + ' ')
           and (issue_root/'issue.net').read_text().rstrip() == values['PRETTY_NAME'])

@@ -5,6 +5,10 @@ The operating system displays **WayOS**. The repository and package identifiers 
 come from [brand.conf](brand.conf). The current symbol and palette are design choices
 that can be replaced independently of the OS name.
 
+`VERSION_ID` supplies the guest version and the two Debian package versions.
+The image builder supplies a separate Git revision as `BUILD_ID`.
+[Preview versions and changes](../CHANGELOG.md)
+
 ## Replacing the logo
 
 Start with a square symbol as an editable SVG on a transparent background. If the
@@ -85,7 +89,7 @@ What the packages are on the base (`BASES` in `brand.py`):
 | how they are diverted | without rename (`divert_copy()` in `brand.py`): the package ships them at a private path (`/usr/share/waylinux-base-files/live/`); its preinst copies each live original aside and adds the diversion, its postinst puts our copy over the live file atomically, its prerm puts the original back atomically before the diversion is removed. No live file is ever absent, during an install, an upgrade, a removal, or after one that failed. A diversion whose saved original is lost (a damaged system) is never acted on: each step refuses, keeps it, and names the repair (`apt-get install --reinstall base-files`; for `/etc/issue` and `/etc/issue.net`, configuration files of `base-files`, with `-o Dpkg::Options::=--force-confmiss`) |
 | identity files diverted and written | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
 | `os-release` | `ID_LIKE=debian`, no codename key |
-| attribution | `/etc/motd`: "WayLinux is not affiliated with or endorsed by Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the disclaimer and the notice of *Debian*'s trademark policy) |
+| attribution | `/etc/motd` identifies the OS by its configured name and includes the Debian trademark and independence notice. |
 | dpkg `path-exclude` | none |
 
 Every address in the identity files (`os-release`, the vendor record) is the project's own, from

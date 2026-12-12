@@ -8,7 +8,8 @@ In the terminal assistant, describe a task in your own words. Your configured
 provider proposes shell commands that you can review, edit or decline before the
 guest runs them. [Terminal assistant guide](docs/preview-guide.md#work-on-a-task-in-terminal)
 
-The source and guest still use the working name **WayLinux**.
+The operating system displays **WayOS**. The source tree and package identifiers
+use `waylinux`. [Preview versions and changes](CHANGELOG.md)
 
 **Alpha status.** Development images have booted and been tested in QEMU/KVM.
 There is no public preview disk, stable release, supported hardware install or
@@ -32,10 +33,7 @@ and release test images and their package lists (`image/packages/debian/`,
 (`tools/instance/base.sh`) and every image builder refuse it. This project is not affiliated
 with *Debian*, and *Debian* does not endorse it; *Debian* is a registered trademark owned by
 Software in the Public Interest, Inc.
-`waylinux`, and "WayLinux" in the brand, are a working name; the public name is not chosen yet
-(decision 13).
-
-WayLinux is independent of the *Debian* project and has no sponsorship or endorsement from it.
+WayOS is independent of the *Debian* project and has no sponsorship or endorsement from it.
 Software in the Public Interest, Inc. owns the registered *Debian* trademark.
 [Debian trademark policy](https://www.debian.org/trademark)
 

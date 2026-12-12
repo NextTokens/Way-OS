@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check preview update wording and shell syntax in the reader VM recipe.
+"""Check the preview changelog, update wording and shell syntax in the reader VM recipe.
 
 Usage: python3 tests/way-tools/preview_docs_check.py
        python3 tests/way-tools/preview_docs_check.py --probe 'planted claim'
@@ -66,6 +66,25 @@ def shell_blocks(markdown: str):
     return blocks
 
 
+def check_versions(config: str, changelog: str) -> list[str]:
+    version = re.search(r'^VERSION_ID="(\d+\.\d+\.\d+)"$', config, re.M)
+    entries = re.findall(r"^## (\d+\.\d+(?:\.\d+)?) Preview$", changelog, re.M)
+    if not version or not entries:
+        return ["expected a three-part VERSION_ID and numbered changelog entries"]
+    if version[1] != entries[0]:
+        return [f"CHANGELOG.md starts with {entries[0]}, but VERSION_ID is {version[1]}"]
+    # The original preview used a two-part display version.
+    releases = []
+    for entry in entries:
+        parts = entry.split(".")
+        if len(parts) == 2:
+            parts.append("0")
+        releases.append(tuple(map(int, parts)))
+    if any(new <= old for new, old in zip(releases, releases[1:])):
+        return ["CHANGELOG.md preview entries must be unique and newest first"]
+    return []
+
+
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--probe":
         if list(promises(sys.argv[2])):
@@ -79,7 +98,8 @@ def main() -> int:
     names = subprocess.check_output(
         ["git", "-C", str(ROOT), "ls-files", "--cached", "-z", "--", "*.md"]
     ).decode().split("\0")
-    failures = []
+    failures = check_versions((ROOT / "brand/brand.conf").read_text(encoding="utf-8"),
+                              (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
     checked = 0
     for name in names:
         if not name or Path(name).name.startswith("PRIVATE"):

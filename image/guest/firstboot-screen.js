@@ -68,6 +68,7 @@ if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     const pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(wordmark, 160, 55, true);
     // Draw at native size in a wide slot; Gtk.Image reserves a square even for a wordmark.
     const wordmarkImage = new Gtk.DrawingArea({content_width: 160, content_height: 55,
+        accessible_role: Gtk.AccessibleRole.IMG,
         halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
     wordmarkImage.set_draw_func((_area, cr, width, height) => {
         Gdk.cairo_set_source_pixbuf(cr, pixels,

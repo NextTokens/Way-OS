@@ -96,15 +96,16 @@ def main():
         return image
     other = Image.new('RGB', (260, 64), SURROUND)
     ImageDraw.Draw(other).text((40, 10), 'debian 13', fill=(200, 200, 200), font_size=40)
+    logo_x, logo_y = screens.GREETER_LOGO_AT
     for name, image, expected in (
             ('our wordmark at its place', greeter(), True),
-            ('our wordmark 5 pixels off sideways', greeter((515, 700)), True),
-            ('our wordmark at the walked greeter\'s height', greeter((510, 692)), True),
-            ('our wordmark at the kept greeter\'s height', greeter((510, 706)), True),
+            ('our wordmark 5 pixels off sideways', greeter((logo_x + 5, logo_y)), True),
+            ('our wordmark eight pixels higher', greeter((logo_x, logo_y - 8)), True),
+            ('our wordmark six pixels lower', greeter((logo_x, logo_y + 6)), True),
             ('no logo', greeter(mark=None), False),
             ('another logo of text at the place', greeter(mark=other), False),
-            ('our wordmark 40 pixels off sideways', greeter((550, 700)), False),
-            ('our wordmark 40 pixels too high', greeter((510, 660)), False),
+            ('our wordmark 40 pixels off sideways', greeter((logo_x + 40, logo_y)), False),
+            ('our wordmark 40 pixels too high', greeter((logo_x, logo_y - 40)), False),
             ('the desktop', screen(), False)):
         check(screens.greeter_logo_visible, name, image, expected)
     # The walk's settings check (walk.py, desktop_brand): the guest's background must be the

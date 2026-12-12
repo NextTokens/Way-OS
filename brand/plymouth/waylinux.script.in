@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# WayLinux boot screen: Night ground, the mark centred, a thin Lumen progress line below it,
+# @NAME@ boot screen: Night ground, the mark centred, a thin Lumen progress line below it,
 # Paper text for messages and the password prompt. Filled from brand/brand.conf.
 Window.SetBackgroundTopColor(@NIGHT_RGB@);
 Window.SetBackgroundBottomColor(@NIGHT_RGB@);

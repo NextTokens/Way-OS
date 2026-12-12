@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The WayLinux brand: its one configuration, the files it puts in an image, and their packages.
+"""The WayOS brand: its one configuration, the files it puts in an image, and their packages.
 
     brand.py [--base B] value KEY            one value of brand/brand.conf (after WL_HOME_URL)
     brand.py --base B identity DIR BUILD     the identity files (os-release ...) under DIR
@@ -131,8 +131,8 @@ def source(name, values, variant=None):
     template = (HERE / 'src' / f'{name}.svg.in').read_text()
     extra = dict(values)
     if name == 'wordmark':
-        extra.update(WAY=values['LUMEN'], LINUX=values['PAPER']) if variant == 'dark' else \
-            extra.update(WAY=values['COBALT'], LINUX=values['NIGHT'])
+        extra.update(WAY=values['LUMEN'], OS=values['PAPER']) if variant == 'dark' else \
+            extra.update(WAY=values['COBALT'], OS=values['NIGHT'])
     elif name == 'wallpaper':
         stops = values['WALLPAPER_DARK' if variant == 'dark' else 'WALLPAPER_LIGHT'].split()
         extra.update({f'STOP{i}': values[s] for i, s in enumerate(stops)})
@@ -364,7 +364,7 @@ def splash_tree(root, values, logo):
 
 def copyright_text(values, kind, base):
     head = ('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
-            f"Upstream-Name: {values['NAME']}\nSource: {values['HOME_URL']}\n\n")
+            f"Upstream-Name: {values['COPYRIGHT_UPSTREAM_NAME']}\nSource: {values['HOME_URL']}\n\n")
     if kind == 'brand':
         return head + (
             'Files: *\nCopyright: The WayLinux project\nLicense: LicenseRef-waylinux-brand-proposed\n'

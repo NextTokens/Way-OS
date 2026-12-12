@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The desktop marker of the walks: the WayLinux wallpaper as GNOME shows it.
+"""The desktop marker of the walks: the brand wallpaper as GNOME shows it.
 
 GNOME draws the wallpaper with the "zoom" option (brand.py's GSettings override): scaled to
 cover the screen, centred. The walks compare a screenshot with the same drawing rendered here

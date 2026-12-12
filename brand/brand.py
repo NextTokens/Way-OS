@@ -34,6 +34,10 @@ BASE_KEYS = ('ID_LIKE', 'BASE_NAME', 'BASE_MARK', 'BASE_OWNER', 'BASE_PARTY')
 RETIRED = 'ubuntu'
 # Where the Debian base's packages find a vendor logo: the vendor-logos alternative (a folder),
 # and its files: (name, drawing, PNG height or None for the SVG source).
+SIGNATURE = HERE / 'src/signature'
+SIGNATURE_FILES = ('WayOS-symbol', 'WayOS-logo-on-light', 'WayOS-logo-on-dark',
+                   'WayOS-wordmark-on-light', 'WayOS-wordmark-on-dark')
+ABOUT_EMBLEM = '/usr/share/icons/vendor/scalable/emblems/emblem-vendor.svg'
 VENDOR_LOGOS = '/usr/share/waylinux/vendor-logos'
 VENDOR_LOGO_FILES = tuple(
     [('logo.svg', 'logo', None), ('logo-text.svg', 'wordmark', None), ('logo-text-version.svg', 'wordmark', None)] +
@@ -129,13 +133,18 @@ def fill(template, values):
 
 
 def source(name, values, variant=None):
-    """A filled SVG source: logo, wordmark (variant dark|light) or wallpaper (dark|light)."""
+    """The original signature vectors or the generated wallpaper for a given background."""
+    if name == 'logo':
+        return (SIGNATURE / 'WayOS-symbol.svg').read_text()
+    if name in ('wordmark', 'signature'):
+        drawing = 'logo' if name == 'signature' else 'wordmark'
+        background = variant or 'light'
+        if background not in ('dark', 'light'):
+            raise ValueError('signature background must be dark or light')
+        return (SIGNATURE / f'WayOS-{drawing}-on-{background}.svg').read_text()
     template = (HERE / 'src' / f'{name}.svg.in').read_text()
     extra = dict(values)
-    if name == 'wordmark':
-        extra.update(WAY=values['LUMEN'], OS=values['PAPER']) if variant == 'dark' else \
-            extra.update(WAY=values['COBALT'], OS=values['NIGHT'])
-    elif name == 'wallpaper':
+    if name == 'wallpaper':
         stops = values['WALLPAPER_DARK' if variant == 'dark' else 'WALLPAPER_LIGHT'].split()
         extra.update({f'STOP{i}': values[s] for i, s in enumerate(stops)})
     return fill(template, extra)
@@ -301,31 +310,60 @@ def render_png(text, size, fit='stretch', ground=None):
     image = svg.render(text, size[0], size[1], fit)
     if ground:
         image = svg.flatten(image, ground)
+    return png_bytes(image)
+
+
+def png_bytes(image):
     from io import BytesIO
     out = BytesIO()
     image.save(out, 'PNG', optimize=False, compress_level=9)
     return out.getvalue()
 
 
+def signature_image(name, size):
+    """Scale the owner's matching transparent raster, centred without stretching or cropping."""
+    from PIL import Image, ImageOps
+    with Image.open(SIGNATURE / f'{name}.png') as source_image:
+        art = ImageOps.contain(source_image, size, Image.Resampling.LANCZOS)
+    canvas = Image.new('RGBA', size)
+    canvas.paste(art, ((size[0] - art.width) // 2, (size[1] - art.height) // 2))
+    return canvas
+
+
+def login_signature(svg_text):
+    """GDM loads the file at its native size. Keep the original artwork and viewBox."""
+    def dimensions(match):
+        width, height = map(int, match.groups())
+        return f'width="{round(64 * width / height)}" height="64"'
+    return re.sub(r'width="(\d+)" height="(\d+)"', dimensions, svg_text, count=1)
+
+
 def brand_tree(root, values, base):
     logo = source('logo', values)
-    dark_mark, light_mark = source('wordmark', values, 'dark'), source('wordmark', values, 'light')
+    dark_mark, light_mark = source('signature', values, 'dark'), source('signature', values, 'light')
+    for drawing in SIGNATURE_FILES:
+        write(root, f'/usr/share/waylinux/signature/{drawing}.svg', (SIGNATURE / f'{drawing}.svg').read_bytes())
     name = values['LOGO']
     for size in ICON_SIZES:
-        write(root, f'/usr/share/icons/hicolor/{size}x{size}/apps/{name}.png', render_png(logo, (size, size)))
+        data = png_bytes(signature_image('WayOS-symbol', (size, size)))
+        write(root, f'/usr/share/icons/hicolor/{size}x{size}/apps/{name}.png', data)
     for icon, text in ((name, logo), (f'{name}-text', light_mark), (f'{name}-text-dark', dark_mark)):
         write(root, f'/usr/share/icons/hicolor/scalable/apps/{icon}.svg', text)
+        if icon == f'{name}-text-dark':
+            text = login_signature(text)
         write(root, f'/usr/share/pixmaps/{icon}.svg', text)
-    write(root, f'/usr/share/pixmaps/{name}.png', render_png(logo, (256, 256)))
+    write(root, f'/usr/share/pixmaps/{name}.png', png_bytes(signature_image('WayOS-symbol', (256, 256))))
     for variant in ('dark', 'light'):
         write(root, f'/usr/share/backgrounds/waylinux/waylinux-{variant}.png',
               render_png(source('wallpaper', values, variant), WALLPAPER, ground=rgb(values['NIGHT'])))
     write(root, '/usr/share/gnome-background-properties/waylinux.xml', background_properties(values))
     write(root, '/usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override', gschema_override(values, base))
     if base == 'debian':
-        vendor_logos(root, values)
+        # Debian GNOME Settings compiles the same emblem filename for both color schemes.
+        write(root, ABOUT_EMBLEM, logo)
+        vendor_logos(root)
     if BASES[base]['splash']:
-        splash_tree(root, values, logo)
+        splash_tree(root, values)
     write(root, '/usr/share/doc/waylinux-brand/copyright', copyright_text(values, 'brand', base))
     if BASES[base]['brand_excludes']:
         # Settings lists a panel only with its desktop file: the distributor's own panel (dock and
@@ -334,28 +372,27 @@ def brand_tree(root, values, base):
         write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-brand', BASES[base]['brand_excludes'])
 
 
-def vendor_logos(root, values):
-    """The vendor-logos folder: the brand's mark and wordmark under the file names Debian's
-    packages read there (desktop-base's debian-logos), the wordmark in the ink for dark grounds
-    (the login screen's). A PNG's number is its height."""
-    sources = {'logo': source('logo', values), 'wordmark': source('wordmark', values, 'dark')}
-    for name, drawing, height in VENDOR_LOGO_FILES:
-        text = sources[drawing]
+def vendor_logos(root):
+    """Debian's vendor filenames use the symbol or the complete dark-surface signature."""
+    from PIL import Image
+    for filename, drawing, height in VENDOR_LOGO_FILES:
+        name = 'WayOS-symbol' if drawing == 'logo' else 'WayOS-logo-on-dark'
         if height is None:
-            write(root, f'{VENDOR_LOGOS}/{name}', text)
-            continue
-        _x, _y, box_width, box_height = svg.Drawing(text).box
-        width = round(box_width * height / box_height)
-        write(root, f'{VENDOR_LOGOS}/{name}', render_png(text, (width, height)))
+            data = (SIGNATURE / f'{name}.svg').read_bytes()
+        else:
+            with Image.open(SIGNATURE / f'{name}.png') as original:
+                width = round(original.width * height / original.height)
+            data = png_bytes(signature_image(name, (width, height)))
+        write(root, f'{VENDOR_LOGOS}/{filename}', data)
     # The alternative's link is made in this folder; desktop-base, whose place it was, is gone.
     (root / 'usr/share/images').mkdir(parents=True, exist_ok=True)
 
 
-def splash_tree(root, values, logo):
+def splash_tree(root, values):
     theme, script = plymouth_files(values)
     write(root, '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', theme)
     write(root, '/usr/share/plymouth/themes/waylinux/waylinux.script', script)
-    write(root, '/usr/share/plymouth/themes/waylinux/logo.png', render_png(logo, (PLYMOUTH_LOGO,) * 2))
+    write(root, '/usr/share/plymouth/themes/waylinux/logo.png', png_bytes(signature_image('WayOS-symbol', (PLYMOUTH_LOGO,) * 2)))
     # The progress line is one Lumen pixel that the script scales.
     from io import BytesIO
     from PIL import Image

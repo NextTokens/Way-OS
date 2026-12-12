@@ -614,6 +614,23 @@ def boot_findings(image, packages, base):
     return findings
 
 
+def debian_about_emblem(image):
+    """Allow only the package's own emblem at Debian Settings' fixed vendor path."""
+    folder = '/usr/share/icons/vendor'
+    for child in ('scalable', 'emblems', 'emblem-vendor.svg'):
+        directory = image.lookup('root', folder, follow=False)
+        if directory is None or not stat.S_ISDIR(directory.mode):
+            return False
+        entry = f'{folder}/{child}'
+        if image.glob('root', folder + '/*') != [entry]:
+            return False
+        folder = entry
+    emblem = image.lookup('root', folder, follow=False)
+    expected = (brand_conf.SIGNATURE / 'WayOS-symbol.svg').read_bytes()
+    return (emblem is not None and stat.S_ISREG(emblem.mode) and emblem.size == len(expected)
+            and image.data('root', folder, len(expected)) == expected)
+
+
 def denied(path, base):
     """Whether a root path is, or is inside, a denied path of the base's PATHS. A file name that
     holds the base's name (a package's own, such as which.debianutils) is not shown by itself."""
@@ -1042,6 +1059,11 @@ def check(raw, base, scratch=None):
                 else:
                     findings.append((group, 'package', name, pattern))
         for group, pattern in profile['paths']:
+            if base == 'debian' and pattern == '/usr/share/icons/vendor':
+                if not debian_about_emblem(image):
+                    findings.append((group, 'about-emblem', 'root:' + brand_conf.ABOUT_EMBLEM,
+                                     'expected only the packaged WayOS symbol at the GNOME Settings path'))
+                continue
             findings += [(group, 'path', f'root:{hit}', pattern) for hit in image.glob('root', pattern)]
         seen = set()
         for group, pattern in profile['shown_files']:

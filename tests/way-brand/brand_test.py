@@ -56,8 +56,10 @@ def one_place(values):
 
 def signature_artwork(tree, icon):
     signature = tree / 'usr/share/waylinux/signature'
-    for vector in brand.SIGNATURE.glob('*.svg'):
-        check(f'original-{vector.stem}', (signature / vector.name).read_bytes() == vector.read_bytes())
+    expected = {'WayOS-symbol.svg', 'WayOS-on-light.svg', 'WayOS-on-dark.svg'}
+    check('signature-file-set', {path.name for path in signature.iterdir()} == expected)
+    for name in sorted(expected):
+        check(f'original-{name}', (signature / name).read_bytes() == (brand.SIGNATURE / name).read_bytes())
     symbol = (signature / 'WayOS-symbol.svg').read_bytes()
     symbol_path = ET.fromstring(symbol).find('{*}path')
     emblem = ET.parse(tree / brand.ABOUT_EMBLEM.lstrip('/')).getroot()
@@ -78,28 +80,30 @@ def signature_artwork(tree, icon):
     with Image.open(tree / f'usr/share/icons/hicolor/16x16/apps/{icon}.png') as smallest:
         ink = smallest.getchannel('A').point(lambda a: 255 if a >= 128 else 0).getbbox()
         check('compact-symbol-proportions', ink == (1, 3, 15, 11))
+    shapes = []
     for mode, suffix, ink in (('light', '', '#191C20'), ('dark', '-dark', '#F7F8F4')):
-        combined = (signature / f'WayOS-logo-on-{mode}.svg').read_bytes()
+        data = (signature / f'WayOS-on-{mode}.svg').read_bytes()
         hicolor = tree / f'usr/share/icons/hicolor/scalable/apps/{icon}-text{suffix}.svg'
-        check(f'theme-{mode}-combined', hicolor.read_bytes() == combined)
-        combo = ET.fromstring(combined)
-        word = ET.parse(signature / f'WayOS-wordmark-on-{mode}.svg').getroot()
-        check(f'theme-{mode}-forms', symbol_path.get('fill') == '#808A26'
-              and combo.find('{*}path').get('d') == symbol_path.get('d')
-              and word.find('{*}path') is None
-              and ET.tostring(word.find('{*}g')) == ET.tostring(combo.find('{*}g'))
-              and any(element.get('fill') == ink for element in word.iter()))
+        check(f'theme-{mode}-signature', hicolor.read_bytes() == data)
+        artwork = ET.fromstring(data)
+        initial = artwork.findall('{*}path')
+        letters = artwork.find('{*}g')
+        check(f'theme-{mode}-single-initial', len(initial) == 1 and initial[0].get('d') == symbol_path.get('d')
+              and initial[0].get('fill') == '#808A26' and letters.get('fill') == ink
+              and len(letters.findall('{*}path')) == 4 and len(artwork.findall('.//{*}path')) == 5)
+        shapes.append([(p.get('d'), p.get('transform')) for p in artwork.findall('.//{*}path')])
+    check('same-outline-on-both-backgrounds', shapes[0] == shapes[1])
     vendor = tree / brand.VENDOR_LOGOS.lstrip('/')
-    combined = signature / 'WayOS-logo-on-dark.svg'
-    check('vendor-combined', (vendor / 'logo-text.svg').read_bytes() == combined.read_bytes())
+    combined = signature / 'WayOS-on-dark.svg'
+    check('vendor-integrated-signature', (vendor / 'logo-text.svg').read_bytes() == combined.read_bytes())
     original = ET.parse(combined).getroot()
     login = ET.parse(tree / f'usr/share/pixmaps/{icon}-text-dark.svg').getroot()
-    check('login-64px-vector', (login.get('width'), login.get('height')) == ('274', '64')
+    check('login-64px-vector', (login.get('width'), login.get('height')) == ('209', '64')
           and login.get('viewBox') == original.get('viewBox')
           and [ET.tostring(e) for e in login] == [ET.tostring(e) for e in original])
     with Image.open(vendor / 'logo-text-64.png') as banner:
         ink = banner.getchannel('A').point(lambda a: 255 if a >= 128 else 0).getbbox()
-        check('vendor-64px-signature-proportions', banner.size == (274, 64) and ink == (8, 8, 266, 56))
+        check('vendor-64px-signature-proportions', banner.size == (209, 64) and ink == (8, 7, 201, 57))
 
 
 def scratch_root(scratch, tools):
@@ -256,7 +260,7 @@ def artwork(staging, values, env):
         version = subprocess.check_output(['dpkg-deb', '-f', str(staging / (package + '.deb')), 'Version'],
                                           text=True).strip()
         check(f'package-preview-version-{package}', version == release_number and
-              subprocess.run(['dpkg', '--compare-versions', version, 'gt', '0.2.0']).returncode == 0)
+              subprocess.run(['dpkg', '--compare-versions', version, 'gt', '0.2.1']).returncode == 0)
         notice = (staging / package / 'usr/share/doc' / package / 'copyright').read_text().splitlines()
         check(f'package-upstream-{package}', f"Upstream-Name: {values['NAME']}" in notice and
               f"Copyright: {values['VENDOR_NAME']}" in notice)

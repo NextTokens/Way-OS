@@ -64,9 +64,11 @@ const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, cs
 const wordmark = '/usr/share/waylinux/signature/WayOS-wordmark-on-dark.svg';
 if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     // This setup surface has a fixed dark background, before a user chooses a theme.
-    box.append(new Gtk.Picture({file: Gio.File.new_for_path(wordmark),
+    const picture = new Gtk.Picture({file: Gio.File.new_for_path(wordmark),
         content_fit: Gtk.ContentFit.CONTAIN, width_request: 160, height_request: 55,
-        halign: Gtk.Align.CENTER, can_shrink: true}));
+        halign: Gtk.Align.CENTER, can_shrink: true});
+    picture.update_property([Gtk.AccessibleProperty.LABEL], [systemName]);
+    box.append(picture);
 }
 box.append(label('First-boot setup', ['title']));
 box.append(label('Create the local login wayuser. No password is supplied with this image.\n' +

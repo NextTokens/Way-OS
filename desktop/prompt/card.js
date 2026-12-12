@@ -25,7 +25,8 @@ const css = new Gtk.CssProvider();
 // One face on every base: GTK would take the base's interface font (Debian: Cantarell).
 css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } .title { font-size: 30px; font-weight: bold; } .compact .title { font-size: 22px; } .compact .card { padding: 6px; } .closing { font-size: 30px; } .identity { font-size: 20px; } .state { font-size: 20px; } .card { font-size: 19px; padding: 10px; color: #d9e6f2; } frame { background: #263c50; border: 2px solid #91abc0; } frame > label { color: #d9e6f2; font-size: 16px; } .status { font-size: 16px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; color: #ffffff; } .approval:disabled { background: #444b50; color: #d0d4d7; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
-const win = new Gtk.Window({title: 'Way consent — separate session', decorated: false});
+const systemName = GLib.get_os_info('NAME') || 'System';
+const win = new Gtk.Window({title: systemName + ' consent — separate session', decorated: false});
 const vertical = Gtk.Orientation.VERTICAL;
 const wrap = {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR};
 const page = new Gtk.Box({orientation: vertical});
@@ -50,7 +51,7 @@ const advice = new Gtk.Label({label:
     'Approvals and phrase changes never ask for your password or phrase in a desktop window.\n' +
     'Change your phrase only on the attention screen. Your old phrase is never requested.',
     ...wrap, justify: Gtk.Justification.CENTER, css_classes: ['advice']});
-box.append(new Gtk.Label({label: 'WAY · PRIVILEGED CONSENT SESSION', ...wrap, css_classes: ['title']}));
+box.append(new Gtk.Label({label: systemName + ' · PRIVILEGED CONSENT SESSION', ...wrap, css_classes: ['title']}));
 box.append(new Gtk.Label({label: 'Your desktop is paused while this card is open.', ...wrap, css_classes: ['risk']}));
 // Who asks, as the kernel's ticket names it, and the card's state: lines the presenter
 // composes (desktop/prompt/card_state.rs); nothing here derives them.

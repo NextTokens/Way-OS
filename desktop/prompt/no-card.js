@@ -18,7 +18,8 @@ const css = new Gtk.CssProvider();
 // One face on every base: GTK would take the base's interface font (Debian: Cantarell).
 css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } label { font-size: 30px; } .advice { font-size: 18px; } .compact label { font-size: 20px; } .compact .advice { font-size: 16px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
-const win = new Gtk.Window({title: 'Way secure attention', decorated: false});
+const systemName = GLib.get_os_info('NAME') || 'System';
+const win = new Gtk.Window({title: systemName + ' secure attention', decorated: false});
 const vertical = Gtk.Orientation.VERTICAL;
 const wrap = {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, justify: Gtk.Justification.CENTER};
 const page = new Gtk.Box({orientation: vertical});
@@ -41,7 +42,7 @@ const advice = new Gtk.Label({label:
     'Change your phrase only here, after the attention key. Your old phrase is never requested.',
     ...wrap, vexpand: true, valign: Gtk.Align.END, css_classes: ['advice']});
 content.append(advice);
-box.append(new Gtk.Label({label: 'WAY · TRUSTED ATTENTION SCREEN', ...wrap}));
+box.append(new Gtk.Label({label: systemName + ' · TRUSTED ATTENTION SCREEN', ...wrap}));
 const phraseLabel = new Gtk.Label({label: phrase ? `Your private phrase: ${phrase}` :
     noUser ? 'No local user is active.' :
     noPhrase ? 'No phrase set. Do not approve.' : 'Private phrase unavailable. Do not approve.', ...wrap});

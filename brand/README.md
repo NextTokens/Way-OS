@@ -11,19 +11,22 @@ The image builder supplies a separate Git revision as `BUILD_ID`.
 
 ## Replacing the logo
 
-Keep the supplied symbol, wordmark and combined logo together in
+Keep the supplied symbol and integrated wordmark together in
 [src/signature](src/signature). Their vector outlines, proportions, clear space
 and colors define the artwork. Export PNG counterparts from the same design when
 updating the source files. The package produces desktop icon sizes from 16 through
 512 pixels with transparent padding around the wide symbol.
+
+The olive symbol forms the W in the integrated WayOS lettering. Display the
+complete supplied wordmark once wherever the name appears as artwork.
 
 Choose artwork for its actual background. A dark desktop preference does not
 change the backgrounds of every screen.
 
 | Surface | Artwork |
 |---|---|
-| Login | Combined logo with light lettering on the dark login background. |
-| First-boot setup | Wordmark with light lettering above the setup heading. |
+| Login | Integrated wordmark with olive W and light lettering on the dark login background. |
+| First-boot setup | Integrated wordmark with olive W and light lettering above the setup heading. |
 | Desktop icons and Ask Way | Symbol alone, preserving its proportions. Ask Way keeps its descriptive heading. |
 | GNOME Settings | Symbol above the native OS description. This Debian build uses one vendor image path in both appearances, so the olive symbol serves both light and dark backgrounds. |
 | Trusted attention and consent | Text identifies the screen and its purpose. The private phrase remains the personal recognition cue. |
@@ -51,7 +54,7 @@ lettering remains readable on the background of each screen.
 | File | What |
 |---|---|
 | `brand.conf` | Name forms, version, addresses, desktop palette, accent, wallpaper stops and host name. `WL_HOME_URL` in the build environment overrides `HOME_URL`. |
-| `src/signature/` | Owner-supplied symbol, wordmark and combined logo. Lettering is outlined. Light lettering is for dark backgrounds and dark lettering is for light backgrounds. |
+| `src/signature/` | Owner-supplied symbol and integrated wordmark. Lettering is outlined. Light lettering is for dark backgrounds and dark lettering is for light backgrounds. |
 | `src/wallpaper.svg.in` | Diagonal gradient to Cobalt with a faint route and a waypoint; dark (Night) and light (Paper) variants; no logo. It is also the walks' desktop marker (`marker.py`). |
 | `plymouth/waylinux.script.in` | The boot splash: Night ground, the mark centred, a Lumen progress line, Paper text. |
 | `brand.py` | Packages the supplied signature vectors, scales their PNG counterparts, renders the wallpaper, writes identity files, and builds the two packages below. |
@@ -76,9 +79,9 @@ for the Debian builder guest, which builds both packages there with Debian's own
 (`image/debian/brand.sh`).
 
 - **`waylinux-brand`**: the symbol as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
-  scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (combined logos for
+  scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (integrated wordmarks for
   light and dark backgrounds), the same files in `/usr/share/pixmaps`, the original
-  five vectors in `/usr/share/waylinux/signature`, the symbol at GNOME Settings'
+  three vectors in `/usr/share/waylinux/signature`, the symbol at GNOME Settings'
   native vendor-emblem path, the two wallpapers
   (3840x2160, rendered from SVG at build time) in `/usr/share/backgrounds/waylinux/`, their
   GNOME background entry, and the GSettings overrides `90_waylinux-brand.gschema.override`

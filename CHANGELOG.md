@@ -5,6 +5,11 @@ report, include the build ID too. Both are available in the terminal with
 `grep -E '^(PRETTY_NAME|BUILD_ID)=' /etc/os-release`. The running kernel has its
 own version, available with `uname -r`.
 
+## 0.2.2 Preview
+
+- Use the updated integrated WayOS lettering on login and first-boot setup.
+  The olive symbol forms the first letter of the name.
+
 ## 0.2.1 Preview
 
 - Install the new WayOS signature artwork, including symbol, wordmark and

@@ -95,15 +95,15 @@ def wallpaper_overview_visible(image, minimum=0.98, workspace=0.92):
 
 
 # The greeter's logo on the Debian image (the complete signature for a dark background):
-# The packaged display alias is 274x64, centred near the bottom of the 1280x800 walk.
+# The packaged display alias is 209x64, centred near the bottom of the 1280x800 walk.
 # Its vertical position moves with the greeter's content. Match the supplied
 # signature's own ink within a small window around that expected placement.
 GREETER_GROUND = OVERVIEW_SURROUND
-GREETER_LOGO_AT = (503, 700)
+GREETER_LOGO_AT = (535, 700)
 
 
 def _greeter_logo():
-    mark = svg.flatten(brand.signature_image('WayOS-logo-on-dark', (274, 64)), GREETER_GROUND)
+    mark = svg.flatten(brand.signature_image('WayOS-on-dark', (209, 64)), GREETER_GROUND)
     ink = [(x, y) for y in range(mark.height) for x in range(mark.width)
            if max(abs(a - b) for a, b in zip(mark.getpixel((x, y)), GREETER_GROUND)) > 40]
     return mark, ink[::3]

@@ -62,7 +62,7 @@ scroll.set_child(viewport);
 viewport.set_child(box);
 const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, css_classes: classes,
     max_width_chars: 66, justify: Gtk.Justification.CENTER, halign: Gtk.Align.CENTER});
-const wordmark = '/usr/share/waylinux/signature/WayOS-wordmark-on-dark.svg';
+const wordmark = '/usr/share/waylinux/signature/WayOS-on-dark.svg';
 if (GLib.file_test(wordmark, GLib.FileTest.IS_REGULAR)) {
     // This setup surface has a fixed dark background, before a user chooses a theme.
     const pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(wordmark, 160, 55, true);

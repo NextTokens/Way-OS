@@ -786,8 +786,8 @@ installed	vim-common	2:9.1.1230-2+deb13u2	vim	2:9.1.1230-2+deb13u2	/usr/share/do
 installed	vim-runtime	2:9.1.1230-2+deb13u2	vim	2:9.1.1230-2+deb13u2	/usr/share/doc/vim-runtime/copyright	bea5fda828b3754ee5e11ec4e30da9cb616f422a42ce797c7a8c87b5bf3eadf9
 installed	vim-tiny	2:9.1.1230-2+deb13u2	vim	2:9.1.1230-2+deb13u2	/usr/share/doc/vim-tiny/copyright	bea5fda828b3754ee5e11ec4e30da9cb616f422a42ce797c7a8c87b5bf3eadf9
 installed	wayland-utils	1.2.0-2	wayland-utils	1.2.0-2	/usr/share/doc/wayland-utils/copyright	cdd8b38a1105030b80a813d73af65d5d40e01a39c7b3c8a10051698bf72a8b48
-installed	waylinux-base-files	0.2.1	waylinux-base-files	0.2.1	/usr/share/doc/waylinux-base-files/copyright	76ec1568af2448f420efcca0036288b6efa01f00c499ae94450656a00dbdb621
-installed	waylinux-brand	0.2.1	waylinux-brand	0.2.1	/usr/share/doc/waylinux-brand/copyright	d418c0510a7d9f7667f4793fd43572a3e0317c5b1bdc544b209f78d82cf7883b
+installed	waylinux-base-files	0.2.2	waylinux-base-files	0.2.2	/usr/share/doc/waylinux-base-files/copyright	76ec1568af2448f420efcca0036288b6efa01f00c499ae94450656a00dbdb621
+installed	waylinux-brand	0.2.2	waylinux-brand	0.2.2	/usr/share/doc/waylinux-brand/copyright	d418c0510a7d9f7667f4793fd43572a3e0317c5b1bdc544b209f78d82cf7883b
 installed	webp-pixbuf-loader	0.2.7-1+b1	webp-pixbuf-loader	0.2.7-1	/usr/share/doc/webp-pixbuf-loader/copyright	c6a136a49e7136158f589edafe2d2cb0b003bb743892ddb97264f8e8d33832fb
 installed	whiptail	0.52.25-1	newt	0.52.25-1	/usr/share/doc/whiptail/copyright	ccb582abd7b511b64b011726587d0c934374c4e0cdb5d67b8809190434006305
 installed	wireplumber	0.5.8-2	wireplumber	0.5.8-2	/usr/share/doc/wireplumber/copyright	d643c264087df2247731bea7b0abb949dbbda9aa381f7f0a8d193b7214f218f4

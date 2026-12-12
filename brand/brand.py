@@ -35,8 +35,7 @@ RETIRED = 'ubuntu'
 # Where the Debian base's packages find a vendor logo: the vendor-logos alternative (a folder),
 # and its files: (name, drawing, PNG height or None for the SVG source).
 SIGNATURE = HERE / 'src/signature'
-SIGNATURE_FILES = ('WayOS-symbol', 'WayOS-logo-on-light', 'WayOS-logo-on-dark',
-                   'WayOS-wordmark-on-light', 'WayOS-wordmark-on-dark')
+SIGNATURE_FILES = ('WayOS-symbol', 'WayOS-on-light', 'WayOS-on-dark')
 ABOUT_EMBLEM = '/usr/share/icons/vendor/scalable/emblems/emblem-vendor.svg'
 VENDOR_LOGOS = '/usr/share/waylinux/vendor-logos'
 VENDOR_LOGO_FILES = tuple(
@@ -137,11 +136,10 @@ def source(name, values, variant=None):
     if name == 'logo':
         return (SIGNATURE / 'WayOS-symbol.svg').read_text()
     if name in ('wordmark', 'signature'):
-        drawing = 'logo' if name == 'signature' else 'wordmark'
         background = variant or 'light'
         if background not in ('dark', 'light'):
             raise ValueError('signature background must be dark or light')
-        return (SIGNATURE / f'WayOS-{drawing}-on-{background}.svg').read_text()
+        return (SIGNATURE / f'WayOS-on-{background}.svg').read_text()
     template = (HERE / 'src' / f'{name}.svg.in').read_text()
     extra = dict(values)
     if name == 'wallpaper':
@@ -330,6 +328,13 @@ def signature_image(name, size):
     return canvas
 
 
+def signature_size(name, height):
+    """Logical width and height at the original raster aspect ratio."""
+    from PIL import Image
+    with Image.open(SIGNATURE / f'{name}.png') as original:
+        return round(original.width * height / original.height), height
+
+
 def signature_at_size(text, width, height):
     """Set consumer size while preserving the source viewBox and every drawn path."""
     return re.sub(r'width="\d+" height="\d+"', f'width="{width}" height="{height}"', text, count=1)
@@ -355,7 +360,7 @@ def brand_tree(root, values, base):
     for icon, text in ((name, square_symbol(logo)), (f'{name}-text', light_mark), (f'{name}-text-dark', dark_mark)):
         write(root, f'/usr/share/icons/hicolor/scalable/apps/{icon}.svg', text)
         if icon == f'{name}-text-dark':
-            text = signature_at_size(text, 274, 64)
+            text = signature_at_size(text, *signature_size('WayOS-on-dark', 64))
         write(root, f'/usr/share/pixmaps/{icon}.svg', text)
     write(root, f'/usr/share/pixmaps/{name}.png', png_bytes(signature_image('WayOS-symbol', (256, 256))))
     for variant in ('dark', 'light'):
@@ -380,15 +385,12 @@ def brand_tree(root, values, base):
 
 def vendor_logos(root):
     """Debian's vendor filenames use the symbol or the complete dark-surface signature."""
-    from PIL import Image
     for filename, drawing, height in VENDOR_LOGO_FILES:
-        name = 'WayOS-symbol' if drawing == 'logo' else 'WayOS-logo-on-dark'
+        name = 'WayOS-symbol' if drawing == 'logo' else 'WayOS-on-dark'
         if height is None:
             data = (SIGNATURE / f'{name}.svg').read_bytes()
         else:
-            with Image.open(SIGNATURE / f'{name}.png') as original:
-                width = round(original.width * height / original.height)
-            data = png_bytes(signature_image(name, (width, height)))
+            data = png_bytes(signature_image(name, signature_size(name, height)))
         write(root, f'{VENDOR_LOGOS}/{filename}', data)
     # The alternative's link is made in this folder; desktop-base, whose place it was, is gone.
     (root / 'usr/share/images').mkdir(parents=True, exist_ok=True)
